@@ -47,9 +47,7 @@ func possibleIPv6(ip net.IP) bool {
 	return ip != nil && ip.To4() == nil && ip.IsGlobalUnicast()
 }
 
-// Fingerprint describes active interfaces with their IPv4 and IPv6 addresses.
-// Turning a VPN on or off, or switching Wi-Fi, changes it.
-func Fingerprint() string {
+func portableFingerprint() string {
 	ifs, err := net.Interfaces()
 	if err != nil {
 		return "error"

@@ -154,11 +154,21 @@ func openBrowserPanel(ctx context.Context, focus <-chan struct{}, browser, url, 
 	if err := os.MkdirAll(base, 0700); err != nil {
 		return err
 	}
-	profile, err := os.MkdirTemp(base, "window-")
+	// Publish the owner's PID with the directory itself, before Edge starts.
+	profile, err := os.MkdirTemp(base, fmt.Sprintf("window-%d-", os.Getpid()))
 	if err != nil {
 		return err
 	}
 	defer removePrivateProfile(base, profile)
+	stale := stalePanelProfiles(base)
+	if len(stale) != 0 {
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			removeStalePanelProfiles(base, stale)
+		}()
+		defer func() { <-done }()
+	}
 	// Disable account sign-in before Edge opens this disposable profile.
 	defaultDir := filepath.Join(profile, "Default")
 	if err := os.Mkdir(defaultDir, 0700); err != nil {

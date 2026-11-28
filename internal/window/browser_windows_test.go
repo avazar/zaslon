@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"testing"
 	"time"
@@ -304,6 +305,42 @@ func TestPrivatePanelCancelledDuringStartup(t *testing.T) {
 	}
 }
 
+func TestProfileCleanupRetriesBusyFiles(t *testing.T) {
+	base := t.TempDir()
+	legacy := "window-123"
+	for _, name := range []string{legacy, "window-124", "other"} {
+		if err := os.Mkdir(filepath.Join(base, name), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Simulate an interrupted legacy cleanup after Local State was removed.
+	name := "retired-" + legacy
+	if err := os.Rename(filepath.Join(base, legacy), filepath.Join(base, name)); err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.Create(filepath.Join(base, name, "in-use"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	removeStalePanelProfiles(base, stalePanelProfiles(base))
+	if _, err := os.Stat(file.Name()); err != nil {
+		t.Fatal("busy file should survive first pass", err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	removeStalePanelProfiles(base, stalePanelProfiles(base))
+	if _, err := os.Stat(filepath.Join(base, name)); !os.IsNotExist(err) {
+		t.Fatalf("unlocked profile still present: %v", err)
+	}
+	for _, keep := range []string{"window-124", "other"} {
+		if _, err := os.Stat(filepath.Join(base, keep)); err != nil {
+			t.Fatal("uninitialized legacy or unrelated directory removed", err)
+		}
+	}
+}
+
 func TestPrivatePanelOwnerCrash(t *testing.T) {
 	base := t.TempDir()
 	ready := base + "/ready.txt"
@@ -332,6 +369,14 @@ func TestPrivatePanelOwnerCrash(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer windows.CloseHandle(h)
+	profiles := filepath.Join(base, "profiles")
+	dirs, err := os.ReadDir(profiles)
+	if err != nil || len(dirs) != 1 {
+		t.Fatalf("expected one active profile: %v %v", dirs, err)
+	}
+	if stale := stalePanelProfiles(profiles); len(stale) != 0 {
+		t.Fatalf("live panel selected for deletion: %v", stale)
+	}
 	if err := owner.Process.Kill(); err != nil {
 		t.Fatal(err)
 	}
@@ -340,6 +385,32 @@ func TestPrivatePanelOwnerCrash(t *testing.T) {
 	}
 	if r, _, _ := isWindow.Call(hwnd); r != 0 {
 		t.Fatal("window survived owner crash")
+	}
+	_ = owner.Wait()
+	// Reopen through the regular panel entry point. The crashed profile must
+	// disappear while the new panel is still open, without touching neighbors.
+	neighbor := filepath.Join(profiles, "notes")
+	if err := os.WriteFile(neighbor, []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ZASLON_PANEL_TEST_CHILD", "window")
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- openBrowserPanel(ctx, nil, exe, "http://127.0.0.1/fixture", profiles, ui.PanelIconICO(), nil)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	})
+	eventually(t, "reopened panel did not reclaim crashed profile", func() bool {
+		_, err := os.Stat(filepath.Join(profiles, dirs[0].Name()))
+		return os.IsNotExist(err)
+	})
+	if data, err := os.ReadFile(neighbor); err != nil || string(data) != "keep" {
+		t.Fatal("unrelated file changed", err)
 	}
 }
 
