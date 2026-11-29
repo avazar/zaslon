@@ -284,38 +284,50 @@ func scenario(repo string, result *report) (err error) {
 	}
 	var commands []*exec.Cmd
 	defer func() {
-		// Only binaries copied into this fresh, unique directory can be terminated.
-		list, e := backend.List()
-		if e == nil {
+		var waits sync.WaitGroup
+		for _, cmd := range commands {
+			waits.Go(func() { _ = cmd.Wait() })
+		}
+		reaped := make(chan struct{})
+		go func() { waits.Wait(); close(reaped) }()
+
+		// TerminateProcess is asynchronous. Reap the direct children and
+		// account for descendants which may still be exiting or starting.
+		prefix := strings.ToLower(bin + string(os.PathSeparator))
+		stopping := map[int]procs.Proc{}
+		var remaining []string
+		var scanErr error
+		cleanupErr := waitFor("fixture processes to exit", 3*time.Second, func() bool {
+			list, e := backend.List()
+			scanErr = e
+			if e != nil {
+				return false
+			}
+			remaining = remaining[:0]
 			for _, p := range list {
-				if strings.HasPrefix(strings.ToLower(p.Path), strings.ToLower(bin+string(os.PathSeparator))) {
-					if k := backend.Kill(p); k != nil && err == nil {
-						err = k
+				if !strings.HasPrefix(strings.ToLower(p.Path), prefix) {
+					continue
+				}
+				label := fmt.Sprintf("%s (PID %d)", p.Name, p.PID)
+				if !procs.SameProcess(stopping[p.PID], p) {
+					if e := backend.Kill(p); e == nil {
+						stopping[p.PID] = p
+					} else {
+						label += ": " + e.Error()
 					}
 				}
+				remaining = append(remaining, label)
 			}
-		}
-		for _, c := range commands {
-			done := make(chan struct{})
-			go func(c *exec.Cmd) { c.Wait(); close(done) }(c)
 			select {
-			case <-done:
-			case <-time.After(3 * time.Second):
+			case <-reaped:
+				return len(remaining) == 0
+			default:
+				return false
 			}
-		}
-		list, e = backend.List()
-		if e != nil && err == nil {
-			err = e
-		}
-		clean := e == nil
-		for _, p := range list {
-			if strings.HasPrefix(strings.ToLower(p.Path), strings.ToLower(bin+string(os.PathSeparator))) {
-				clean = false
-			}
-		}
-		result.CleanupVerified = clean
-		if !clean && err == nil {
-			err = errors.New("fixture cleanup not confirmed")
+		})
+		result.CleanupVerified = cleanupErr == nil
+		if cleanupErr != nil {
+			err = errors.Join(err, fmt.Errorf("%w (remaining: %v)", cleanupErr, remaining), scanErr)
 		}
 	}()
 	paths := map[string]string{}
