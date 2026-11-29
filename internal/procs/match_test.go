@@ -69,6 +69,32 @@ func TestAntigravityPresets(t *testing.T) {
 	}
 }
 
+func TestT3CodeDesktopPreset(t *testing.T) {
+	p, ok := PresetByID("t3code")
+	if !ok {
+		t.Fatal("T3 Code missing from built-in apps")
+	}
+	for _, tc := range []struct {
+		rule Rule
+		root Proc
+	}{
+		{p.Windows, Proc{Name: "T3 Code.exe"}},
+		{p.Windows, Proc{Name: "T3 Code (Nightly).exe"}},
+		{p.Darwin, Proc{Path: "/Applications/T3 Code.app/Contents/MacOS/T3 Code"}},
+		{p.Darwin, Proc{Path: "/Applications/T3 Code (Nightly).app/Contents/MacOS/T3 Code (Nightly)"}},
+		{p.Linux, Proc{Name: "t3code"}},
+		{p.Linux, Proc{Name: "t3code-desktop"}},
+	} {
+		tc.root.PID = 10
+		processes := []Proc{tc.root, {PID: 11, PPID: 10, Name: "node"}, {PID: 20, Name: "node"},
+			{PID: 21, Name: "electron"}, {PID: 22, Name: "Uninstall T3 Code (Nightly).exe"}}
+		got := Filter(processes, []Target{{p.ID, p.Name, tc.rule}}, 999)
+		if len(got) != 2 || got[0].PID != 10 || got[1].PID != 11 || got[1].AppID != p.ID {
+			t.Errorf("unexpected T3 Code selection for %+v: %+v", tc.root, got)
+		}
+	}
+}
+
 func TestRuleMatch(t *testing.T) {
 	mac, _ := PresetByID("claude")
 	cases := []struct {

@@ -24,7 +24,7 @@ var templates = map[string]tpl{
 		dns:     "# Утечка DNS (запросы к сайтам идут мимо VPN): warn - предупредить,\n# block - заморозить, как при чужом IP, off - не проверять.",
 		header: "# Zaslon - настройки. Сохраните файл, и Zaslon подхватит изменения сам, перезапуск не нужен.\n" +
 			"# Справка: https://github.com/avazar/zaslon/blob/dev/README.md",
-		apps: "# Какие приложения защищать. Готовые: claude, chatgpt, codex, cursor, windsurf,\n" +
+		apps: "# Какие приложения защищать. Готовые: claude, chatgpt, codex, cursor, windsurf, t3code,\n" +
 			"# antigravity, antigravity-ide, copilot, gemini, perplexity, telegram, discord, slack, zoom.",
 		appsList: "# Список и как их ищет Zaslon - в меню «Защищаемые приложения».",
 		custom: "# Свои приложения. match - имя файла (myapp, myapp.exe) или часть пути (/MyApp.app/),\n" +
@@ -51,7 +51,7 @@ var templates = map[string]tpl{
 		dns:     "# DNS leaks (lookups bypass the VPN): warn - notify, block - freeze like a\n# foreign IP, off - don't check.",
 		header: "# Zaslon settings. Save the file and Zaslon picks the changes up, no restart needed.\n" +
 			"# Docs: https://github.com/avazar/zaslon/blob/dev/README.en.md#settings",
-		apps: "# Which apps to protect. Built-in: claude, chatgpt, codex, cursor, windsurf,\n" +
+		apps: "# Which apps to protect. Built-in: claude, chatgpt, codex, cursor, windsurf, t3code,\n" +
 			"# antigravity, antigravity-ide, copilot, gemini, perplexity, telegram, discord, slack, zoom.",
 		appsList: "# See the \"Protected apps\" menu for how each one is matched.",
 		custom: "# Your own apps. match is a file name (myapp, myapp.exe) or part of a path (/MyApp.app/),\n" +
