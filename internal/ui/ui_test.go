@@ -42,6 +42,8 @@ func TestEveryEventHasText(t *testing.T) {
 }
 
 func TestCountry(t *testing.T) {
+	oldFlags := useFlags
+	defer func() { useFlags = oldFlags }()
 	config.SetDisplayLanguage("ru")
 	useFlags = true
 	if got := Country("NL"); got != "🇳🇱 Нидерланды" {
@@ -53,7 +55,6 @@ func TestCountry(t *testing.T) {
 		t.Errorf("en/windows: %q", got)
 	}
 	config.SetDisplayLanguage("ru")
-	useFlags = true
 }
 
 func TestStatusLine(t *testing.T) {

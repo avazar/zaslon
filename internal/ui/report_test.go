@@ -108,9 +108,18 @@ func TestPermissionNoticeAndLocalHistory(t *testing.T) {
 		t.Fatal(body())
 	}
 	a.Pending = false
-	for _, want := range []string{"Сохранено", "собственные", "Claude", "другая страна", "IPv6", "RU", "KZ"} {
-		if !strings.Contains(body(), want) {
-			t.Fatalf("missing %s in %s", want, body())
+	oldFlags := useFlags
+	defer func() { useFlags = oldFlags }()
+	for _, display := range []struct {
+		flags   bool
+		country string
+	}{{false, "Россия (RU)"}, {true, "🇷🇺 Россия"}} {
+		useFlags = display.flags
+		got := body()
+		for _, want := range []string{"Сохранено", "собственные", "Claude", "другая страна", "IPv6", display.country, "KZ"} {
+			if !strings.Contains(got, want) {
+				t.Fatalf("missing %s in %s", want, got)
+			}
 		}
 	}
 	s.Groups[0].Issues = []guard.DomainIssue{{Endpoint: "https://service.example/cdn-cgi/trace", Reason: guard.DomainUnconfirmed, Timeout: true}}
