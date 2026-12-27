@@ -168,24 +168,24 @@ func TestProbeStartedBySettingsBeforeFirstTickStillHasNetworkBaseline(t *testing
 func TestInconclusiveIPv6CannotResumeOnAllowedIPv4(t *testing.T) {
 	h := newHarness(t, "1.2.3.4", "2001:db8::/64")
 	h.step(0)
-	h.probeFull(ProbeResult{IP: "1.2.3.4", Votes: 2, IP6: "2001:db9::1"})
+	h.probeFull(ProbeResult{IP: "1.2.3.4", Votes: 2, Votes6: 2, IP6: "2001:db9::1"})
 	h.want(Suspect)
 	h.probeFull(ProbeResult{IP: "1.2.3.4", Votes: 2, IPv6Unknown: true})
 	if !h.p.frozen[claude.PID] || h.g.Snapshot(h.now).Reason != IPv6Leak {
 		t.Fatal("IPv6 failure treated as no IPv6")
 	}
-	h.probeFull(ProbeResult{IP: "1.2.3.4", Votes: 2, IP6: "2001:db8::1"})
+	h.probeFull(ProbeResult{IP: "1.2.3.4", Votes: 2, Votes6: 2, IP6: "2001:db8::1"})
 	h.want(OK)
 }
 
 func TestConflictingIPv6CannotResumeOnAllowedWinningAddress(t *testing.T) {
 	h := newHarness(t, "203.0.113.10", "2001:db8::/64")
 	h.step(0)
-	h.probeFull(ProbeResult{IP: "203.0.113.10", Votes: 2, IP6: "2001:db8::1", IPv6Unknown: true})
+	h.probeFull(ProbeResult{IP: "203.0.113.10", Votes: 2, Votes6: 2, IP6: "2001:db8::1", IPv6Unknown: true})
 	if !h.p.frozen[claude.PID] || h.g.Snapshot(h.now).Reason != IPv6Unconfirmed {
 		t.Fatal("an allowed IPv6 winner hid a conflicting exit")
 	}
-	h.probeFull(ProbeResult{IP: "203.0.113.10", Votes: 2, IP6: "2001:db8::1"})
+	h.probeFull(ProbeResult{IP: "203.0.113.10", Votes: 2, Votes6: 2, IP6: "2001:db8::1"})
 	h.want(OK)
 	if h.p.frozen[claude.PID] {
 		t.Fatal("fresh conclusive IPv6 check did not release the pause")

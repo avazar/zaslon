@@ -16,6 +16,10 @@ import (
 // ErrNotApplied means failure occurred before the OS operation took effect.
 var ErrNotApplied = errors.New("process operation was not applied")
 
+// ErrResumeApplied indicates that only journal persistence failed. The OS
+// already released this suspension, so a caller must not retry the OS action.
+var ErrResumeApplied = errors.New("process resumed but journal update failed")
+
 // ErrProcessGone is a definite no-op, including replacement of the target PID.
 var ErrProcessGone = fmt.Errorf("process instance is gone: %w", ErrNotApplied)
 
@@ -179,7 +183,9 @@ func ParseMatch(items []string) Rule {
 		switch {
 		case s == "":
 		case strings.HasPrefix(s, "args:"):
-			r.Args = append(r.Args, strings.TrimPrefix(s, "args:"))
+			if arg := strings.TrimPrefix(s, "args:"); strings.TrimSpace(arg) != "" {
+				r.Args = append(r.Args, arg)
+			}
 		case strings.ContainsAny(s, `/\`):
 			r.Paths = append(r.Paths, s)
 		default:
@@ -209,7 +215,7 @@ func (r Rule) Match(p Proc) bool {
 	}
 	args := strings.ToLower(p.Args)
 	for _, s := range r.Args {
-		if args != "" && strings.Contains(args, strings.ToLower(s)) {
+		if args != "" && strings.TrimSpace(s) != "" && strings.Contains(args, strings.ToLower(s)) {
 			return true
 		}
 	}

@@ -51,6 +51,7 @@ type Server struct {
 	token           string
 	addr            string
 	panelMu         sync.Mutex
+	languageMu      sync.Mutex
 	panel           *panelLease
 	closed          chan struct{}
 	routes          routeStore
@@ -340,7 +341,7 @@ func (s *Server) state(w http.ResponseWriter, _ *http.Request) {
 		"serviceChecks":    serviceChecks(activity),
 		"reportRequested":  s.reportRequested.Load(),
 		"pauseCapture":     pauseCapture,
-		"lang":             Lang, "goos": runtime.GOOS, "version": s.Version,
+		"lang":             config.DisplayLanguage(), "goos": runtime.GOOS, "version": s.Version,
 		"status": panelStatus(snap), "statusText": StatusLine(snap), "reason": reasonKey(snap.Reason),
 		"paused": snap.Paused(), "pausedUntil": pausedUntil,
 		"ip": snap.IP, "country": countryOf(snap.Country), "domainCountry": countryOf(snap.DomainCountry), "ip6": snap.IP6, "country6": countryOf(snap.Country6), "ipv6Unknown": snap.IPv6Unknown,
@@ -395,11 +396,9 @@ type action struct {
 	Enabled   *bool           `json:"enabled"`
 }
 
-func knownDomainApp(c *config.Config, id string) bool {
-	for _, p := range procs.Presets {
-		if p.ID == id {
-			return true
-		}
+func knownApp(c *config.Config, id string) bool {
+	if config.IsPresetID(id) {
+		return true
 	}
 	for _, a := range c.CustomApps {
 		if strings.ToLower(a.Name) == id {
@@ -449,7 +448,7 @@ func (s *Server) apply(a action) error {
 	case "set_domains":
 		a.App = strings.ToLower(strings.TrimSpace(a.App))
 		current := g.Snapshot(now).Config
-		if !knownDomainApp(current, a.App) {
+		if !knownApp(current, a.App) {
 			return errors.New("unknown app")
 		}
 		if len(a.Domains) > 8 {
@@ -477,7 +476,7 @@ func (s *Server) apply(a action) error {
 	case "set_domain_checks":
 		a.App = strings.ToLower(strings.TrimSpace(a.App))
 		current := g.Snapshot(now).Config
-		if !knownDomainApp(current, a.App) || a.Enabled == nil {
+		if !knownApp(current, a.App) || a.Enabled == nil {
 			return errors.New("known app and enabled boolean required")
 		}
 		if *a.Enabled && len(current.DomainChecks[a.App]) == 0 {
@@ -490,11 +489,16 @@ func (s *Server) apply(a action) error {
 			c.DomainChecksEnabled[a.App] = *a.Enabled
 		})
 	case "remove_custom":
-		return g.Update(now, func(c *config.Config) {
-			c.CustomApps = slices.DeleteFunc(c.CustomApps, func(x config.CustomApp) bool { return strings.ToLower(x.Name) == a.App })
+		return g.UpdateChecked(now, func(c *config.Config) error {
+			index := slices.IndexFunc(c.CustomApps, func(x config.CustomApp) bool { return strings.ToLower(x.Name) == a.App })
+			if index < 0 || config.IsPresetID(a.App) {
+				return errors.New("unknown custom app")
+			}
+			c.CustomApps = slices.Delete(c.CustomApps, index, index+1)
 			delete(c.AppRules, a.App)
 			delete(c.DomainChecks, a.App)
 			delete(c.DomainChecksEnabled, a.App)
+			return nil
 		})
 	case "add_custom":
 		name := strings.TrimSpace(a.Value)
@@ -507,8 +511,9 @@ func (s *Server) apply(a action) error {
 		if name == "" || len(match) == 0 {
 			return errors.New(T("panel.err.custom"))
 		}
-		return g.Update(now, func(c *config.Config) {
+		return g.UpdateChecked(now, func(c *config.Config) error {
 			c.CustomApps = append(c.CustomApps, config.CustomApp{Name: name, Match: match})
+			return c.ValidateCustomApps()
 		})
 	case "trust_network":
 		if a.App == "" {
@@ -588,6 +593,9 @@ func (s *Server) editAllow(now time.Time, a action) error {
 	return s.G.EditPermission(now, edit, func(c *config.Config) error {
 		al := c.Allow
 		if a.App != "" {
+			if !knownApp(c, a.App) {
+				return errors.New("unknown app")
+			}
 			al = c.AppRules[a.App]
 		}
 		switch a.Op {
@@ -612,6 +620,8 @@ func (s *Server) editAllow(now time.Time, a action) error {
 			if a.App == "" {
 				return errors.New("missing app")
 			}
+			// Even an empty list is the exact permission confirmed in the
+			// dialog. Shared permissions may have changed in another tab.
 			al = config.Allow{}
 			for _, ip := range a.IPs {
 				if _, err := config.ParseIPOrNet(ip); err != nil {
@@ -624,9 +634,6 @@ func (s *Server) editAllow(now time.Time, a action) error {
 					return errors.New(T("panel.err.country"))
 				}
 				al.AddCountry(cc)
-			}
-			if al.IsEmpty() {
-				al = c.Allow
 			}
 		}
 		if a.App != "" {
@@ -684,6 +691,11 @@ func (s *Server) settings(now time.Time, raw json.RawMessage) error {
 		}
 		return max(int(f), min), true
 	}
+	if _, changed := m["language"]; changed {
+		// Publish language changes in the same order as their successful saves.
+		s.languageMu.Lock()
+		defer s.languageMu.Unlock()
+	}
 	err := s.G.Update(now, func(c *config.Config) {
 		if v, ok := m["ip_unavailable_action"].(string); ok {
 			c.IPUnavailableAction = config.FailureAction(v)
@@ -723,8 +735,7 @@ func (s *Server) settings(now time.Time, raw json.RawMessage) error {
 		}
 	})
 	if v, ok := m["language"].(string); err == nil && ok {
-		Lang = app.Language(v)
-		config.CommentLang = Lang
+		config.SetDisplayLanguage(app.Language(v))
 	}
 	return err
 }

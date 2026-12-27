@@ -132,6 +132,16 @@ func Parse(data []byte) (*Config, error) {
 	if err := yaml.Unmarshal(data, &fields); err != nil {
 		return nil, err
 	}
+	// Editors may truncate before rewriting. A missing file on first launch
+	// is handled separately by Load.
+	if len(fields) == 0 {
+		return nil, errors.New("empty configuration, use apps: [] to clear the application list")
+	}
+	for _, key := range []string{"apps", "custom_apps"} {
+		if node, present := fields[key]; present && node.Tag == "!!null" {
+			return nil, fmt.Errorf("%s: expected a list, use [] for an empty list", key)
+		}
+	}
 	if node, present := fields["domain_checks_enabled"]; present {
 		if node.Kind != yaml.MappingNode {
 			return nil, errors.New("domain_checks_enabled: expected an app-to-boolean mapping")
@@ -172,10 +182,11 @@ func (c *Config) normalize() error {
 	for i, a := range c.Apps {
 		c.Apps[i] = strings.ToLower(strings.TrimSpace(a))
 	}
-	for _, a := range c.CustomApps {
-		if strings.TrimSpace(a.Name) == "" || len(a.Match) == 0 {
-			return errors.New("custom_apps: у каждого приложения нужны name и match")
-		}
+	for i := range c.CustomApps {
+		c.CustomApps[i].Name = strings.TrimSpace(c.CustomApps[i].Name)
+	}
+	if err := c.ValidateCustomApps(); err != nil {
+		return err
 	}
 	if c.CheckInterval.D() < 3*time.Second {
 		c.CheckInterval = Duration(3 * time.Second)
@@ -199,6 +210,13 @@ func (c *Config) normalize() error {
 	}
 	rules := map[string]Allow{}
 	for k, a := range c.AppRules {
+		id := strings.ToLower(strings.TrimSpace(k))
+		if id == "" {
+			return errors.New("app_rules: empty app ID")
+		}
+		if _, exists := rules[id]; exists {
+			return fmt.Errorf("app_rules: duplicate app %q", id)
+		}
 		for i, cc := range a.Countries {
 			a.Countries[i] = strings.ToUpper(strings.TrimSpace(cc))
 		}
@@ -207,7 +225,7 @@ func (c *Config) normalize() error {
 				return fmt.Errorf("app_rules.%s: %w", k, err)
 			}
 		}
-		rules[strings.ToLower(strings.TrimSpace(k))] = a
+		rules[id] = a
 	}
 	c.AppRules = rules
 	if err := c.normalizeDomains(); err != nil {

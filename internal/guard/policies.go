@@ -53,6 +53,9 @@ func (g *Guard) assessCurrent(gr *group, now time.Time) assessment {
 		if g.ipv6Conflicting {
 			return assessment{reason: IPv6Conflict}
 		}
+		if g.ip6 != "" && g.votes6 < g.cfg.Need6() {
+			return assessment{reason: IPv6Unconfirmed}
+		}
 		if g.ipv6Unknown {
 			unavailable = append(unavailable, IPv6Unconfirmed)
 		}

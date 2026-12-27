@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net"
 	"os"
+	"runtime"
 	"sync"
 	"time"
 
@@ -30,6 +31,7 @@ type Runner struct {
 	changes       *netwatch.Events
 	modMu         sync.Mutex // save runs on the menu's goroutine too
 	cfgMod        time.Time
+	cfgSize       int64
 	OnConfigError func(error)
 	traceIP       func(context.Context, string, time.Duration, bool) (netwatch.TraceResult, error)
 	ipv6Possible  func() (bool, error)
@@ -42,9 +44,9 @@ func NewRunner(ctx context.Context, cfg *config.Config, processes procs.Controll
 		Logf("%s", r.changes.FilterStatus)
 	}
 	if st, err := os.Stat(ConfigPath()); err == nil {
-		r.cfgMod = st.ModTime()
+		r.cfgMod, r.cfgSize = st.ModTime(), st.Size()
 	}
-	r.G = guard.New(cfg, guard.Deps{
+	deps := guard.Deps{
 		Fingerprint:    netwatch.Fingerprint,
 		NetworkVersion: r.changes.Version,
 		NetworkDetails: r.changes.Details,
@@ -53,7 +55,12 @@ func NewRunner(ctx context.Context, cfg *config.Config, processes procs.Controll
 		Procs:          processes,
 		SaveConfig:     r.save,
 		Self:           os.Getpid(),
-	})
+	}
+	if runtime.GOOS == "windows" {
+		// Registry-only changes need not generate an IP Helper callback.
+		deps.ProxyIdentity = func() string { return netwatch.CurrentRoute().Identity() }
+	}
+	r.G = guard.New(cfg, deps)
 	return r
 }
 
@@ -61,7 +68,8 @@ func (r *Runner) probe(c *config.Config, id uint64, plan guard.ProbePlan) func()
 	ctx, cancel := context.WithTimeout(r.ctx, 12*time.Second)
 	go func() {
 		defer cancel()
-		res := guard.ProbeResult{ID: id, RouteProxy: netwatch.ProxyIdentity(netwatch.SystemProxy())}
+		route := netwatch.CurrentRoute()
+		res := guard.ProbeResult{ID: id, RouteProxy: route.Identity()}
 		possible, possibleErr := false, error(nil)
 		if c.CheckIPv6 {
 			if r.ipv6Possible != nil {
@@ -73,7 +81,7 @@ func (r *Runner) probe(c *config.Config, id uint64, plan guard.ProbePlan) func()
 		trace := r.traceIP
 		res.IPv6Possible = possible || possibleErr != nil
 		if trace == nil {
-			trace = netwatch.TraceIP
+			trace = route.TraceIP
 		}
 		active := map[string][]string{}
 		type measurement struct {
@@ -102,6 +110,7 @@ func (r *Runner) probe(c *config.Config, id uint64, plan guard.ProbePlan) func()
 				return
 			}
 			part.ID = id
+			part.RouteProxy = res.RouteProxy
 			select {
 			case r.results <- part:
 			case <-ctx.Done():
@@ -189,7 +198,7 @@ func (r *Runner) probe(c *config.Config, id uint64, plan guard.ProbePlan) func()
 		if plan.General {
 			wg.Go(func() {
 				start := time.Now()
-				v4, err := netwatch.PublicIP(ctx, c.IPServices, httpTimeout, false)
+				v4, err := route.PublicIP(ctx, c.IPServices, httpTimeout, false)
 				res.Answers = v4.Answers
 				res.RouteTime[0] = time.Since(start)
 				res.IP, res.Votes, res.Others, res.Err = v4.IP, v4.Votes, v4.Others, err
@@ -200,7 +209,7 @@ func (r *Runner) probe(c *config.Config, id uint64, plan guard.ProbePlan) func()
 			if c.CheckIPv6 {
 				wg.Go(func() {
 					start := time.Now()
-					v6, err := netwatch.PublicIP(ctx, c.IPv6Services, httpTimeout, true)
+					v6, err := route.PublicIP(ctx, c.IPv6Services, httpTimeout, true)
 					res.Answers6, res.Votes6 = v6.Answers, v6.Votes
 					res.RouteTime[1] = time.Since(start)
 					if err == nil {
@@ -271,7 +280,7 @@ func (r *Runner) save(c *config.Config) error {
 		return err
 	}
 	if st, e := os.Stat(ConfigPath()); e == nil {
-		r.cfgMod = st.ModTime() // our own write is not an "edit" to reload
+		r.cfgMod, r.cfgSize = st.ModTime(), st.Size() // skip our own write
 	}
 	return nil
 }
@@ -286,14 +295,15 @@ func (r *Runner) readEditedConfig() (*config.Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	if st.ModTime().Equal(r.cfgMod) {
+	if st.ModTime().Equal(r.cfgMod) && st.Size() == r.cfgSize {
 		return nil, nil
 	}
 	data, err := os.ReadFile(ConfigPath())
 	if err != nil {
 		return nil, err
 	}
-	r.cfgMod = st.ModTime()
+	// A rewrite can finish in the same timestamp tick as a truncated read.
+	r.cfgMod, r.cfgSize = st.ModTime(), int64(len(data))
 	return config.Parse(data)
 }
 

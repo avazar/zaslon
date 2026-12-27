@@ -52,15 +52,14 @@ func main() {
 }
 
 func setupLang(cfg *config.Config) {
-	ui.Lang = app.Language(cfg.Language)
-	config.CommentLang = ui.Lang
+	config.SetDisplayLanguage(app.Language(cfg.Language))
 }
 
 func run(tray bool) {
 	if err := os.MkdirAll(app.Dir(), 0o755); err != nil {
 		fatal(err)
 	}
-	ui.Lang = app.Language("auto")
+	config.SetDisplayLanguage(app.Language("auto"))
 	if supervise() {
 		return
 	}
@@ -107,9 +106,6 @@ func run(tray bool) {
 		return // normal exit also stops the supervisor; do not add more suspend counts
 	}
 
-	// The comment language of a fresh config.yaml follows the system.
-	ui.Lang = app.Language("auto")
-	config.CommentLang = ui.Lang
 	recorded := len(processes.Entries()) != 0
 	cfg, created, err := loadStartupConfig(app.ConfigPath(), recorded)
 	if err != nil {
@@ -117,9 +113,16 @@ func run(tray bool) {
 			reportProtectionRecoveryError(err, tray)
 			return
 		}
-		app.Logf("config.yaml: %v - default settings are used", err)
-		app.Notify(ui.T("cfg.error.t"), ui.T("cfg.error.b", err))
-		cfg = config.Default()
+		// No known-good configuration exists in memory yet. Starting a
+		// default profile would also let a panel edit overwrite the bad file.
+		message := ui.T("cfg.startup_error", app.ConfigPath(), err)
+		app.Logf("%s", message)
+		if tray {
+			app.Notify(ui.T("cfg.error.t"), message)
+		} else {
+			fmt.Fprintln(os.Stderr, message)
+		}
+		return
 	}
 	setupLang(cfg)
 	if created && os.Getenv("ZASLON_DIR") == "" {
@@ -316,17 +319,18 @@ type measuredIPs struct {
 // together so one slow family cannot exhaust the command's shared deadline.
 func currentIPs(ctx context.Context, v4Services, v6Services []string, check6 bool) measuredIPs {
 	result := measuredIPs{err6: netwatch.ErrOffline}
+	route := netwatch.CurrentRoute()
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		result.v4, result.err4 = netwatch.PublicIP(ctx, v4Services, 4*time.Second, false)
+		result.v4, result.err4 = route.PublicIP(ctx, v4Services, 4*time.Second, false)
 	}()
 	if check6 {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			result.v6, result.err6 = netwatch.PublicIP(ctx, v6Services, 4*time.Second, true)
+			result.v6, result.err6 = route.PublicIP(ctx, v6Services, 4*time.Second, true)
 		}()
 	}
 	wg.Wait()

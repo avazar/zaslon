@@ -5,11 +5,20 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 )
 
-// CommentLang picks the language of the comments in config.yaml ("ru" or "en").
-// main sets it from the detected UI language before the first Save.
-var CommentLang = "ru"
+// The tray, HTTP handlers and YAML writer share one resolved language.
+var english atomic.Bool
+
+func SetDisplayLanguage(lang string) { english.Store(lang == "en") }
+
+func DisplayLanguage() string {
+	if english.Load() {
+		return "en"
+	}
+	return "ru"
+}
 
 type tpl struct {
 	rules, trusted, dns string
@@ -112,10 +121,11 @@ func indent3(items []string) string {
 
 // Render writes the config as commented YAML.
 func Render(c *Config) string {
-	t, ok := templates[CommentLang]
-	if !ok {
-		t = templates["en"]
+	lang := c.Language
+	if lang != "ru" && lang != "en" {
+		lang = DisplayLanguage()
 	}
+	t := templates[lang]
 	var custom strings.Builder
 	if len(c.CustomApps) == 0 {
 		custom.WriteString(" []")
@@ -144,7 +154,7 @@ func Render(c *Config) string {
 		fmt.Fprintf(&b, "\n  %s:\n    ips:%s\n    countries:%s", strconv.Quote(k), indent3(a.IPs), indent3(a.Countries))
 	}
 	b.WriteString("\n\n")
-	if CommentLang == "ru" {
+	if lang == "ru" {
 		b.WriteString("# Списки доменов приложения. Включение задаётся отдельно в domain_checks_enabled.\n# Свой прокси приложения может дать другой маршрут.\n")
 	} else {
 		b.WriteString("# Editable app domain lists. Enable separately in domain_checks_enabled.\n# An app's own proxy may use a different route.\n")
@@ -187,13 +197,13 @@ func Render(c *Config) string {
 	fmt.Fprintf(&b, "%s\nip_services:%s\n\n", t.services, list(c.IPServices))
 	fmt.Fprintf(&b, "%s\nmin_agree: %d\n\n", t.agree, c.MinAgree)
 	fmt.Fprintf(&b, "%s\ncheck_ipv6: %t\n\n", t.ipv6, c.CheckIPv6)
-	if CommentLang == "ru" {
+	if lang == "ru" {
 		b.WriteString("# Нет результата IP (нет связи или недоступен сервис): suspend - приостановить,\n# ignore - продолжать с предупреждением, без подтверждения разрешённого выхода.\n")
 	} else {
 		b.WriteString("# IP result unavailable (offline or checker failure): suspend apps, or ignore\n# and continue with a warning, without proof that the exit is allowed.\n")
 	}
 	fmt.Fprintf(&b, "ip_unavailable_action: %s\n\n", c.IPUnavailableAction)
-	if CommentLang == "ru" {
+	if lang == "ru" {
 		b.WriteString("# IPv6 не удалось проверить: suspend или ignore. При ignore проверки продолжаются;\n# полученный запрещённый IPv6 или противоречие ответов всё равно приостанавливают.\n")
 	} else {
 		b.WriteString("# IPv6 result unavailable: suspend or ignore. Ignore keeps checking; a received\n# disallowed IPv6 or conflicting results still suspend apps.\n")

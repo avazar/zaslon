@@ -8,7 +8,7 @@ import (
 )
 
 func TestNewProfilesHaveNoSelectedApps(t *testing.T) {
-	for _, text := range []string{"", Render(Default()), "apps: []\n"} {
+	for _, text := range []string{Render(Default()), "apps: []\n"} {
 		cfg, err := Parse([]byte(text))
 		if err != nil {
 			t.Fatal(err)
@@ -44,7 +44,7 @@ func TestLegacyTerminationOptionsDoNotSurviveMigration(t *testing.T) {
 
 func TestRenderParseRoundTrip(t *testing.T) {
 	for _, lang := range []string{"ru", "en"} {
-		CommentLang = lang
+		SetDisplayLanguage(lang)
 		c := Default()
 		c.Apps = []string{"claude", "cursor"}
 		c.CustomApps = []CustomApp{{Name: "My App", Match: []string{"/MyApp.app/", "myapp.exe"}}}
@@ -80,6 +80,12 @@ func TestDurationString(t *testing.T) {
 
 func TestParseValidation(t *testing.T) {
 	bad := []string{
+		"", "  \n# pending write\n", "---\n", "{}", "apps:", "custom_apps: null",
+		"app_rules:\n  Claude: {countries: [KZ]}\n  ' claude ': {countries: [DE]}",
+		"custom_apps: [{name: ' Claude ', match: [mine]}]",
+		"custom_apps: [{name: A, match: [a]}, {name: ' a ', match: [b]}]",
+		"custom_apps: [{name: X, match: ['args:   ']}]",
+		"custom_apps: [{name: X, match: ['   ']}]",
 		"allow:\n  countries: [Netherlands]",
 		"allow:\n  ips: [\"not-an-ip\"]",
 		"check_interval: soon",

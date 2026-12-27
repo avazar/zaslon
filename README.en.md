@@ -45,6 +45,10 @@ curl -fsSL https://raw.githubusercontent.com/avazar/zaslon/dev/install.sh | sh
 2. Under **Apps**, turn on protection for the programs you choose. A new profile starts with no apps selected. You can give each app its own permissions.
 3. Open one of those apps and look at **Overview**. It shows the check result and which apps are running or paused. You can close the panel and leave protection running.
 
+When editing `config.yaml` by hand, give each app a unique name. App IDs are case-insensitive. An empty file or duplicate keys in `app_rules` cause a settings error. Zaslon keeps its previous settings on reload. If the error occurs at startup, correct the file and start Zaslon again. To clear all app selections explicitly, set both `apps: []` and `custom_apps: []`.
+
+The general public IP check applies `min_agree` separately to IPv4 and IPv6. If a family has fewer configured services than this threshold, all services for that family must agree.
+
 ## Uninstall
 
 If you extracted the Windows ZIP manually, turn off **Start at login** in Settings, choose **Quit (turns protection off)** from the Zaslon tray menu, then delete the program files you extracted.

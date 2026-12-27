@@ -391,7 +391,7 @@ func TestIPv6Leak(t *testing.T) {
 	h.g.cfg.Allow.Countries = []string{"NL"}
 	h.step(0)
 	// The VPN tunnels IPv4 only; IPv6 goes out directly from Russia.
-	h.probeFull(ProbeResult{IP: "64.137.54.87", Country: "NL", Votes: 2, IP6: "2a02:2698:1:2::5", Country6: "RU"})
+	h.probeFull(ProbeResult{IP: "64.137.54.87", Country: "NL", Votes: 2, Votes6: 2, IP6: "2a02:2698:1:2::5", Country6: "RU"})
 	h.want(Suspect)
 	if s := h.g.Snapshot(h.now); s.Reason != IPv6Leak || s.Allowed() {
 		t.Fatalf("reason = %v, allowed = %v", s.Reason, s.Allowed())
@@ -401,19 +401,19 @@ func TestIPv6Leak(t *testing.T) {
 	}
 	// IPv6 through the VPN too: fine.
 	h.step(time.Second)
-	h.probeFull(ProbeResult{IP: "64.137.54.87", Country: "NL", Votes: 2, IP6: "2a0e:1c80:1::7", Country6: "NL"})
+	h.probeFull(ProbeResult{IP: "64.137.54.87", Country: "NL", Votes: 2, Votes6: 2, IP6: "2a0e:1c80:1::7", Country6: "NL"})
 	h.want(OK)
 	// IPv6 check off: the leak is ignored.
 	h.g.cfg.CheckIPv6 = false
 	h.step(time.Second)
-	h.probeFull(ProbeResult{IP: "64.137.54.87", Country: "NL", Votes: 2, IP6: "2a02:2698:1:2::5", Country6: "RU"})
+	h.probeFull(ProbeResult{IP: "64.137.54.87", Country: "NL", Votes: 2, Votes6: 2, IP6: "2a02:2698:1:2::5", Country6: "RU"})
 	h.want(OK)
 }
 
 func TestAllowCurrentIPDoesNotAlsoAllowIPv6(t *testing.T) {
 	h := newHarness(t)
 	h.step(0)
-	h.probeFull(ProbeResult{IP: "64.137.54.87", Country: "NL", Votes: 2, IP6: "2a0e:1c80:1:2:aaaa:bbbb:cccc:dddd", Country6: "NL"})
+	h.probeFull(ProbeResult{IP: "64.137.54.87", Country: "NL", Votes: 2, Votes6: 2, IP6: "2a0e:1c80:1:2:aaaa:bbbb:cccc:dddd", Country6: "NL"})
 	h.want(Suspect)
 	if !h.g.AllowCurrentIP(h.now) {
 		t.Fatal("explicit allow failed")
@@ -424,10 +424,10 @@ func TestAllowCurrentIPDoesNotAlsoAllowIPv6(t *testing.T) {
 	}
 	// IPv6 still needs an explicitly entered address or subnet.
 	h.step(time.Second)
-	h.probeFull(ProbeResult{IP: "64.137.54.87", Country: "NL", Votes: 2, IP6: "2a0e:1c80:1:2:1111:2222:3333:4444"})
+	h.probeFull(ProbeResult{IP: "64.137.54.87", Country: "NL", Votes: 2, Votes6: 2, IP6: "2a0e:1c80:1:2:1111:2222:3333:4444"})
 	h.want(Suspect)
 	h.g.Update(h.now, func(c *config.Config) { c.Allow.AddIP("2a0e:1c80:1:2::/64") })
-	h.probeFull(ProbeResult{IP: "64.137.54.87", Country: "NL", Votes: 2, IP6: "2a0e:1c80:1:2:1111:2222:3333:4444"})
+	h.probeFull(ProbeResult{IP: "64.137.54.87", Country: "NL", Votes: 2, Votes6: 2, IP6: "2a0e:1c80:1:2:1111:2222:3333:4444"})
 	h.want(OK)
 }
 

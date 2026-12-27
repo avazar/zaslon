@@ -11,7 +11,7 @@ import (
 )
 
 func TestKnownUnsafeGeneralExitSurvivesIgnoredFailure(t *testing.T) {
-	for _, family := range []string{"v4", "v6", "v6-conflict", "v4-conflict", "quorum"} {
+	for _, family := range []string{"v4", "v6", "v6-conflict", "v4-conflict", "quorum", "v6-quorum"} {
 		t.Run(family, func(t *testing.T) {
 			h := newHarness(t, "203.0.113.10", "2001:db8::/64")
 			c := h.g.cfg.Clone()
@@ -30,6 +30,8 @@ func TestKnownUnsafeGeneralExitSurvivesIgnoredFailure(t *testing.T) {
 				bad.Others = []string{"192.0.2.99"}
 			case "quorum":
 				bad.Votes = 1
+			case "v6-quorum":
+				bad.IP6, bad.Votes6 = "2001:db8::1", 1
 			}
 			h.probeFull(bad)
 			if !h.p.frozen[100] {
@@ -45,7 +47,7 @@ func TestKnownUnsafeGeneralExitSurvivesIgnoredFailure(t *testing.T) {
 					t.Fatal("a failed check erased known unsafe evidence")
 				}
 			}
-			h.probeFull(ProbeResult{IP: "203.0.113.10", Votes: 2, IP6: "2001:db8::1"})
+			h.probeFull(ProbeResult{IP: "203.0.113.10", Votes: 2, Votes6: 2, IP6: "2001:db8::1"})
 			h.want(OK)
 			if h.p.frozen[100] {
 				t.Fatal("fresh permitted proof did not release the fixture")
@@ -135,7 +137,7 @@ func TestExplicitPolicyChangesReevaluateRememberedExit(t *testing.T) {
 	c := h.g.cfg.Clone()
 	c.IPv6UnavailableAction = config.IgnoreFailure
 	h.g.SetConfig(h.now, c)
-	h.probeFull(ProbeResult{IP: "203.0.113.10", Votes: 2, IP6: "2001:db9::1"})
+	h.probeFull(ProbeResult{IP: "203.0.113.10", Votes: 2, Votes6: 2, IP6: "2001:db9::1"})
 	h.probeFull(ProbeResult{IP: "203.0.113.10", Votes: 2, IPv6Unknown: true})
 	if !h.p.frozen[100] {
 		t.Fatal("lost known IPv6 denial")
@@ -151,14 +153,14 @@ func TestExplicitPolicyChangesReevaluateRememberedExit(t *testing.T) {
 func TestAllowCountryNeverAddsTheOtherIPv6Country(t *testing.T) {
 	h := newHarness(t)
 	h.step(0)
-	h.probeFull(ProbeResult{IP: "203.0.113.10", Country: "NL", Votes: 2, IP6: "2001:db9::1", Country6: "RU"})
+	h.probeFull(ProbeResult{IP: "203.0.113.10", Country: "NL", Votes: 2, Votes6: 2, IP6: "2001:db9::1", Country6: "RU"})
 	if !h.g.AllowCurrentCountry(h.now) {
 		t.Fatal("country not added")
 	}
 	if !slices.Equal(h.saved.Allow.Countries, []string{"NL"}) {
 		t.Fatalf("unexpected countries: %v", h.saved.Allow.Countries)
 	}
-	h.probeFull(ProbeResult{IP: "203.0.113.10", Country: "NL", Votes: 2, IP6: "2001:db9::1", Country6: "RU"})
+	h.probeFull(ProbeResult{IP: "203.0.113.10", Country: "NL", Votes: 2, Votes6: 2, IP6: "2001:db9::1", Country6: "RU"})
 	if !h.p.frozen[100] {
 		t.Fatal("IPv6 country was implicitly allowed")
 	}

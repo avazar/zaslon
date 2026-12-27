@@ -12,11 +12,9 @@ import (
 	"golang.org/x/text/language"
 	"golang.org/x/text/language/display"
 
+	"github.com/avazar/zaslon/internal/config"
 	"github.com/avazar/zaslon/internal/guard"
 )
-
-// Lang is "ru" or "en", set once at start.
-var Lang = "ru"
 
 var msgs = map[string]map[string]string{
 	"ru": {
@@ -199,6 +197,7 @@ var msgs = map[string]map[string]string{
 		"reason.app_pending": "ожидание проверки после включения защиты",
 		"cfg.error.t":        "Ошибка в настройках",
 		"cfg.error.b":        "%v. Работаю со старыми настройками.",
+		"cfg.startup_error":  "Защита не запущена. Исправьте файл %s и снова запустите Zaslon. Ошибка чтения настроек — %v.",
 		"panel":              "Открыть панель Zaslon…",
 		"panel.close":        "Закрыть окно",
 		"panel.quit":         "Закрыть панель",
@@ -409,6 +408,7 @@ var msgs = map[string]map[string]string{
 		"reason.app_pending": "waiting for a check after enabling protection",
 		"cfg.error.t":        "Settings error",
 		"cfg.error.b":        "%v. Keeping the previous settings.",
+		"cfg.startup_error":  "Protection did not start. Fix %s and restart Zaslon. Settings error — %v.",
 		"panel":              "Open Zaslon panel…",
 		"panel.close":        "Close Window",
 		"panel.quit":         "Quit Panel",
@@ -443,7 +443,7 @@ var msgs = map[string]map[string]string{
 
 // T formats a message in the current language.
 func T(key string, args ...any) string {
-	m := msgs[Lang][key]
+	m := msgs[config.DisplayLanguage()][key]
 	if m == "" {
 		m = msgs["en"][key]
 	}
@@ -471,7 +471,7 @@ func CountryName(cc string) string {
 	if err != nil {
 		return cc
 	}
-	n := display.Regions(language.Make(Lang)).Name(r)
+	n := display.Regions(language.Make(config.DisplayLanguage())).Name(r)
 	if n == "" {
 		return cc
 	}

@@ -13,6 +13,29 @@ import (
 	"github.com/avazar/zaslon/internal/procs"
 )
 
+func TestReloadAfterTruncateInSameTimestampTick(t *testing.T) {
+	t.Setenv("ZASLON_DIR", t.TempDir())
+	var r Runner
+	stamp := time.Now().Truncate(time.Second)
+	write := func(text string) {
+		t.Helper()
+		if err := os.WriteFile(ConfigPath(), []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(ConfigPath(), stamp, stamp); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("")
+	if cfg, err := r.readEditedConfig(); cfg != nil || err == nil {
+		t.Fatal("empty file was accepted")
+	}
+	write("apps: [claude]")
+	if cfg, err := r.readEditedConfig(); err != nil || cfg == nil || len(cfg.Apps) != 1 {
+		t.Fatal("missed completed rewrite", err)
+	}
+}
+
 type loopFixtureProcesses struct {
 	held    atomic.Bool
 	freezes atomic.Int32

@@ -30,12 +30,13 @@ type journal struct {
 }
 
 type Controller struct {
-	mu      sync.Mutex
-	os      procs.Controller
-	path    string
-	entries map[int]Entry
-	write   func(string, []byte) error
-	capture *pauseCapture // optional observation, protected by mu
+	mu            sync.Mutex
+	os            procs.Controller
+	path          string
+	entries       map[int]Entry
+	write         func(string, []byte) error
+	resumePending bool          // in-memory entries are newer than a durable resuming intent
+	capture       *pauseCapture // optional observation, protected by mu
 }
 
 func Open(dir string, backend procs.Controller) (*Controller, error) {
@@ -100,7 +101,21 @@ func (c *Controller) save() (err error) {
 	if err != nil {
 		return err
 	}
-	return c.write(c.path, b)
+	err = c.write(c.path, b)
+	if err == nil {
+		c.resumePending = false // every commit replaces the entire journal
+	}
+	return err
+}
+
+// FlushResumes retries only the journal write, never the OS operation.
+func (c *Controller) FlushResumes() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.resumePending {
+		return c.save()
+	}
+	return nil
 }
 
 // ConfirmedSuspensions changes no OS state. Unknown outcomes and inaccessible
@@ -290,10 +305,11 @@ func (c *Controller) Resume(p procs.Proc) error {
 		return err
 	}
 	delete(c.entries, p.PID)
-	// If this write fails, keep the uncertain on-disk intent; do not resume twice.
+	// Only a restarted controller is uncertain. This instance knows Resume
+	// succeeded and must be able to freeze the process again on a new denial.
 	if err := c.save(); err != nil {
-		c.entries[p.PID] = intent
-		return err
+		c.resumePending = true
+		return errors.Join(procs.ErrResumeApplied, err)
 	}
 	return nil
 }
@@ -383,6 +399,9 @@ func (c *Controller) pruneSnapshot(all []procs.Proc, elapsed time.Duration) erro
 // escape hatch for uncertain operations; it never guesses a Windows suspend count.
 func (c *Controller) Recover(terminate bool) error {
 	if err := c.Prune(); err != nil {
+		return err
+	}
+	if err := c.FlushResumes(); err != nil {
 		return err
 	}
 	var errs []error

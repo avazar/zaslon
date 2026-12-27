@@ -50,10 +50,10 @@ func TestReportUsesOnlyPublicFieldsAndCorrelatesMeasurements(t *testing.T) {
 		Checks:   []guard.IPCheck{{ID: 7, Services: []string{config.DefaultIPServices[0], "https://private/token?key=secret"}, Answers: []string{ip, other}, Services6: []string{config.DefaultIPv6Services[0]}, Answers6: []string{"2001:db8:0:1:0:0:0:4"}}},
 	}
 	for _, lang := range []string{"ru", "en"} {
-		old := Lang
-		Lang = lang
+		old := config.DisplayLanguage()
+		config.SetDisplayLanguage(lang)
 		body := reportBody("1.4.5", s, a)
-		Lang = old
+		config.SetDisplayLanguage(old)
 		for _, raw := range []string{ip, other, "2001:", "private", "secret", mac, "tun_incy", "10.0.", "10.1.", "interface="} {
 			if strings.Contains(strings.ToLower(body), raw) {
 				t.Fatalf("exposed %q in %s", raw, body)
@@ -88,9 +88,9 @@ func TestReportPreviewIsLocalAndDraftCannotBeSubstituted(t *testing.T) {
 }
 
 func TestPermissionNoticeAndLocalHistory(t *testing.T) {
-	old := Lang
-	Lang = "ru"
-	defer func() { Lang = old }()
+	old := config.DisplayLanguage()
+	config.SetDisplayLanguage("ru")
+	defer func() { config.SetDisplayLanguage(old) }()
 	c := config.Default()
 	c.AppRules = map[string]config.Allow{"claude": {Countries: []string{"KZ"}}}
 	event := guard.Event{ID: 1, Kind: guard.EvPermission, At: time.Now(), CheckID: 17, Edit: guard.PermissionEdit{Op: "add_country", Value: "KZ", Result: "saved", Current: true}}

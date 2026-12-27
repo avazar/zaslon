@@ -9,10 +9,10 @@ func TestFailurePoliciesDefaultStrictAndRoundTrip(t *testing.T) {
 	}
 	c.IPv6UnavailableAction = IgnoreFailure
 	for _, lang := range []string{"ru", "en"} {
-		old := CommentLang
-		CommentLang = lang
+		old := DisplayLanguage()
+		SetDisplayLanguage(lang)
 		rendered := Render(c)
-		CommentLang = old
+		SetDisplayLanguage(old)
 		got, err := Parse([]byte(rendered))
 		if err != nil || got.IPUnavailableAction != SuspendOnFailure || got.IPv6UnavailableAction != IgnoreFailure {
 			t.Fatalf("round trip: %+v, %v", got, err)

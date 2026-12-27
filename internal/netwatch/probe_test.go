@@ -7,8 +7,10 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -28,6 +30,41 @@ func ipTestServer(t *testing.T, v6 bool, handler http.HandlerFunc) *httptest.Ser
 	s.Start()
 	t.Cleanup(s.Close)
 	return s
+}
+
+func TestProbeRouteUsesCapturedProxyAcrossFamiliesAndDomains(t *testing.T) {
+	var connects atomic.Int32
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodConnect {
+			connects.Add(1)
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		if !r.URL.IsAbs() {
+			t.Error("expected a proxy request")
+		}
+		if r.URL.Path == "/v6" {
+			fmt.Fprint(w, "2001:db8::1")
+		} else {
+			fmt.Fprint(w, "192.0.2.1")
+		}
+	}))
+	defer proxy.Close()
+	u, err := url.Parse(proxy.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	route := ProbeRoute{proxy: u}
+	for path, want := range map[string]string{"/v4": "192.0.2.1", "/v6": "2001:db8::1"} {
+		got, err := route.PublicIP(t.Context(), []string{"http://127.0.0.1:1" + path}, time.Second, path == "/v6")
+		if err != nil || got.IP != want {
+			t.Fatalf("%s: %v, %v", path, got, err)
+		}
+	}
+	_, err = route.TraceIP(t.Context(), "https://127.0.0.1/cdn-cgi/trace", time.Second, false)
+	if err == nil || connects.Load() != 1 {
+		t.Fatalf("expected a refused CONNECT via the captured proxy, got %v, requests=%d", err, connects.Load())
+	}
 }
 
 func TestPublicIPKeepsLateConflictingResponse(t *testing.T) {

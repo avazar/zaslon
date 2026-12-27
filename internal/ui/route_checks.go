@@ -114,16 +114,18 @@ func sampleFamily(ip, cc, detail string, timeout bool, duration time.Duration) r
 	return f
 }
 
-func generalSample(at time.Time, r guard.ProbeResult, need int) routeSample {
+func generalSample(at time.Time, r guard.ProbeResult, cfg *config.Config) routeSample {
 	four := sampleFamily(r.IP, r.Country, "", false, r.RouteTime[0])
 	six := sampleFamily(r.IP6, r.Country6, "", false, r.RouteTime[1])
 	if len(r.Others) > 0 {
 		four.Status = "conflict"
-	} else if r.IP != "" && r.Votes < need {
+	} else if r.IP != "" && r.Votes < cfg.Need() {
 		four.Status = "quorum"
 	}
 	if r.IPv6Conflicting {
 		six.Status = "conflict"
+	} else if r.IP6 != "" && r.Votes6 < cfg.Need6() {
+		six.Status = "quorum"
 	} else if r.IPv6Unknown {
 		six.Status = "unknown"
 	}
@@ -166,7 +168,7 @@ func (s *Server) ObserveRoutes(snap guard.Snapshot) {
 		store.since = snap.RoutesSince
 	}
 	store.add("", generalSample(snap.MeasuredAt, guard.ProbeResult{IP: snap.IP, Country: snap.Country, IP6: snap.IP6, Country6: snap.Country6,
-		Votes: snap.Votes, Others: snap.Others, IPv6Unknown: snap.IPv6Unknown, IPv6Conflicting: snap.IPv6Conflicting, RouteTime: snap.RouteTime, RouteProxy: snap.RouteProxy}, snap.Config.Need()))
+		Votes: snap.Votes, Votes6: snap.Votes6, Others: snap.Others, IPv6Unknown: snap.IPv6Unknown, IPv6Conflicting: snap.IPv6Conflicting, RouteTime: snap.RouteTime, RouteProxy: snap.RouteProxy}, snap.Config))
 	active := activeRouteApps(snap)
 	live := map[string]bool{"": true}
 	for _, group := range snap.Groups {
@@ -311,7 +313,7 @@ func (s *Server) measureRoutes(parent context.Context) error {
 	store := &s.routes
 	store.mu.Lock()
 	defer store.mu.Unlock()
-	store.add("", generalSample(start, result, snap.Config.Need()))
+	store.add("", generalSample(start, result, snap.Config))
 	active := activeRouteApps(current)
 	for id, domains := range result.Domains {
 		if !active[id] || !current.Config.DomainCheckEnabled(id) {

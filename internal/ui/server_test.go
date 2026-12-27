@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/cookiejar"
+	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -44,6 +46,44 @@ func startServer(t *testing.T) (*Server, PanelInfo, *guard.Guard) {
 		t.Fatal(err)
 	}
 	return s, info, g
+}
+
+func TestConcurrentLanguageChangesAndReaders(t *testing.T) {
+	old := config.DisplayLanguage()
+	t.Cleanup(func() { config.SetDisplayLanguage(old) })
+	s, _, g := startServer(t)
+	var wg sync.WaitGroup
+	for _, lang := range []string{"ru", "en"} {
+		wg.Go(func() {
+			raw, _ := json.Marshal(map[string]string{"language": lang})
+			for range 25 {
+				if err := s.settings(time.Now(), raw); err != nil {
+					t.Error(err)
+					return
+				}
+			}
+		})
+	}
+	wg.Go(func() {
+		for range 25 {
+			rec := httptest.NewRecorder()
+			s.state(rec, nil)
+			if !json.Valid(rec.Body.Bytes()) {
+				t.Error("invalid panel state")
+			}
+			if T("cfg.error.t") == "" || Country("NL") == "" {
+				t.Error("missing translation")
+			}
+			doc := config.Render(config.Default())
+			if strings.Contains(doc, "# Zaslon - настройки") != strings.Contains(doc, "# Списки доменов") {
+				t.Error("mixed comment languages in one document")
+			}
+		}
+	})
+	wg.Wait()
+	if got, want := config.DisplayLanguage(), g.Snapshot(time.Now()).Config.Language; got != want {
+		t.Fatalf("display language %s, persisted %s", got, want)
+	}
 }
 
 func TestPanelThemeSetting(t *testing.T) {

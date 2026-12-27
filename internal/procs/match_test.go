@@ -8,6 +8,24 @@ import (
 	"github.com/avazar/zaslon/internal/config"
 )
 
+func TestPresetIDsAreReserved(t *testing.T) {
+	for _, p := range Presets {
+		if !config.IsPresetID(p.ID) {
+			t.Errorf("preset ID %q not reserved for config validation", p.ID)
+		}
+	}
+}
+
+func TestEmptyArgumentRuleDoesNotSelectInterpreters(t *testing.T) {
+	for _, rule := range []Rule{ParseMatch([]string{"args:", "args:   "}), {Args: []string{"", " "}}} {
+		for _, p := range []Proc{{Name: "python", Args: "python unrelated.py"}, {Name: "node", Args: "node unrelated.js"}} {
+			if rule.Match(p) {
+				t.Fatalf("empty pattern selected %s", p.Name)
+			}
+		}
+	}
+}
+
 func TestFilterRejectsReusedParentPID(t *testing.T) {
 	targets := []Target{
 		{ID: "chatgpt", Name: "ChatGPT", Rule: ParseMatch([]string{"ChatGPT"})},

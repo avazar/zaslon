@@ -90,7 +90,7 @@ func TestCountryUnknownPoliciesAndConfirmedDenials(t *testing.T) {
 				d := &r.Domains["claude"][0]
 				d.Country = "PL"
 				if ipv6 {
-					r.IP6, r.Country6 = "2001:db8::1", cc
+					r.IP6, r.Country6, r.Votes6 = "2001:db8::1", cc, 2
 					d.IP6, d.Country6 = r.IP6, cc
 				} else {
 					r.Country, d.Country = cc, cc

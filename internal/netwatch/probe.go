@@ -18,7 +18,7 @@ var ErrOffline = errors.New("offline")
 
 // client builds a fresh HTTP client for one check: no keep-alive, because a reused
 // connection stays on the old route and reports the old IP after the VPN switches;
-// the system proxy read right now; one address family, so IPv4 and IPv6 are
+// the proxy captured at the start of this check; one address family, so IPv4 and IPv6 are
 // checked separately (a VPN that tunnels only IPv4 leaks the real IPv6).
 func client(proxy *url.URL, timeout time.Duration, network string) *http.Client {
 	d := &net.Dialer{Timeout: timeout}
@@ -71,12 +71,19 @@ type IPResult struct {
 // Confirmed reports whether at least need services agree and none disagrees.
 func (r IPResult) Confirmed(need int) bool { return r.Votes >= need && len(r.Others) == 0 }
 
+// ProbeRoute pins both address families and all service measurements to
+// the same proxy, including when a setting changes and changes back mid-check.
+type ProbeRoute struct{ proxy *url.URL }
+
+func CurrentRoute() ProbeRoute        { return ProbeRoute{proxy: SystemProxy()} }
+func (r ProbeRoute) Identity() string { return ProxyIdentity(r.proxy) }
+
 // PublicIP asks all services concurrently and collects responses until every
 // request finishes or the shared timeout expires. A quorum never ends collection
 // early: a slower service may report a different route. Unresponsive services do
 // not vote; callers decide whether the collected votes are sufficient.
-func PublicIP(ctx context.Context, services []string, timeout time.Duration, v6 bool) (IPResult, error) {
-	return publicIP(ctx, services, timeout, v6, SystemProxy())
+func (r ProbeRoute) PublicIP(ctx context.Context, services []string, timeout time.Duration, v6 bool) (IPResult, error) {
+	return publicIP(ctx, services, timeout, v6, r.proxy)
 }
 
 // publicIP allows local-server tests to avoid the machine's proxy settings.

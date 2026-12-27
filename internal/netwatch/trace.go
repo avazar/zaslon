@@ -22,8 +22,8 @@ type TraceResult struct{ IP, Country string }
 
 // TraceIP measures a new connection to the configured service host. This is not
 // an observation of another process's socket, proxy, credentials or API session.
-func TraceIP(ctx context.Context, endpoint string, timeout time.Duration, v6 bool) (TraceResult, error) {
-	return traceIP(ctx, endpoint, timeout, v6, SystemProxy(), net.DefaultResolver.LookupIP)
+func (r ProbeRoute) TraceIP(ctx context.Context, endpoint string, timeout time.Duration, v6 bool) (TraceResult, error) {
+	return traceIP(ctx, endpoint, timeout, v6, r.proxy, net.DefaultResolver.LookupIP)
 }
 
 func traceIP(parent context.Context, endpoint string, timeout time.Duration, v6 bool, proxy *url.URL,

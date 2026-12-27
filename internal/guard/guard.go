@@ -18,6 +18,7 @@
 package guard
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"reflect"
@@ -97,7 +98,7 @@ type ProbeResult struct {
 	Answers, Answers6 []string // address or failure code per configured IP service
 	Votes6            int
 	RouteTime         [2]time.Duration // HTTP measurement only, before country lookup
-	RouteProxy        string           // opaque proxy identity for diagnostic presentation
+	RouteProxy        string           // opaque proxy identity at measurement start
 	Retry             chan bool        // buffered reply to a family timeout, after enforcement
 	Part              ProbePart
 	Sample            DomainResult
@@ -118,6 +119,7 @@ type ProbeResult struct {
 
 type Deps struct {
 	Fingerprint    func() string
+	ProxyIdentity  func() string                        // inexpensive system proxy poll where available
 	NetworkVersion func() uint64                        // increases at the OS callback, before event-loop delivery
 	NetworkDetails func(after, through uint64) []string // copied diagnostics for the observed revisions
 	NetworkError   func() error
@@ -164,13 +166,16 @@ type Guard struct {
 	ipv6Unknown         bool
 	ipv6Possible        bool
 	ipv6Conflicting     bool
-	votes               int
+	votes, votes6       int
 	others              []string
 	dns, dnsCC          string
 	netID               string
 	offline             bool
 	known               bool // at least one check finished
 	lastFP              string
+	lastProxy           string
+	autoReleased        bool // recheck after all groups have been evaluated
+	staleRelease        bool // re-enforce after leaving the current group traversal
 	seenNetwork         bool
 	lastVersion         uint64
 	verified            bool
@@ -182,7 +187,7 @@ type Guard struct {
 	awaitingApps        map[string]bool
 	pausedUntil         time.Time
 	releasing           map[int]procs.Proc // removed rules whose processes could not be resumed yet
-	failures            map[operationKey]string
+	failures            map[operationKey]operationFailure
 	lastStep            time.Time
 	policyJournalFailed bool
 	domains             map[string][]DomainResult
@@ -220,6 +225,11 @@ type operationKey struct {
 	created string
 }
 
+type operationFailure struct {
+	message    string
+	notApplied bool
+}
+
 // Counters are totals since Zaslon started, for the statistics.
 type Counters struct {
 	Freezes, Saves, Blocks, Killed int
@@ -227,7 +237,7 @@ type Counters struct {
 }
 
 func New(cfg *config.Config, d Deps) *Guard {
-	g := &Guard{d: d, releasing: map[int]procs.Proc{}, failures: map[operationKey]string{}, serviceEvidence: map[serviceSource]serviceEvidence{}}
+	g := &Guard{d: d, releasing: map[int]procs.Proc{}, failures: map[operationKey]operationFailure{}, serviceEvidence: map[serviceSource]serviceEvidence{}}
 	g.setConfig(cfg)
 	return g
 }
@@ -303,9 +313,7 @@ func (g *Guard) setConfig(c *config.Config) []procs.Proc {
 			to.frozen[p.PID] = p
 			continue
 		}
-		err := g.d.Procs.Resume(p)
-		g.operation("resume", p, err)
-		if err != nil {
+		if !g.resumeProcess(p) {
 			g.releasing[p.PID] = p
 		} else {
 			g.operation("freeze", p, nil)
@@ -369,6 +377,17 @@ func (g *Guard) emit(now time.Time, e Event) {
 
 // publish must be called with g.mu held; it runs the listener without the lock.
 func (g *Guard) publish(now time.Time) {
+	// No more groups can overwrite the invalidation or release a child from
+	// this generation. Re-suspend even a lone PID resumed during the callback.
+	if g.autoReleased {
+		g.releaseCurrent()
+		g.autoReleased = false
+	}
+	if g.staleRelease {
+		g.observeNetwork(now)
+		g.startProbe(now)
+	}
+	g.clearObsoleteFreezeErrors(now)
 	s := g.snapshot(now)
 	key := s.key()
 	if key == g.lastKey && len(g.pending) == 0 {
@@ -428,19 +447,37 @@ func (g *Guard) Step(now time.Time) {
 // every adapter address is unchanged. Also used before accepting a probe result.
 func (g *Guard) observeNetwork(now time.Time) {
 	fp := g.d.Fingerprint()
+	proxy := ""
+	if g.d.ProxyIdentity != nil {
+		proxy = g.d.ProxyIdentity()
+	}
 	// Enumeration can take time. Include callbacks received during it before
 	// deciding whether a completed probe still belongs to the current network.
 	version := uint64(0)
 	if g.d.NetworkVersion != nil {
 		version = g.d.NetworkVersion()
 	}
-	changed := g.seenNetwork && (fp != g.lastFP || version != g.lastVersion)
+	proxyChanged := proxy != g.lastProxy
+	stale := g.staleRelease
+	g.staleRelease, g.lastProxy = false, proxy
+	changed := stale || g.seenNetwork && (fp != g.lastFP || version != g.lastVersion || proxyChanged)
 	previousFP, previousVersion := g.lastFP, g.lastVersion
 	g.seenNetwork, g.lastFP, g.lastVersion = true, fp, version
 	if changed {
 		// Diagnostic formatting must not postpone the first suspension.
 		g.invalidate(now)
 		var details []string
+		if proxyChanged {
+			details = append(details, "source=system-proxy settings changed")
+		}
+		if stale {
+			details = append(details, "source=resume network changed during release")
+			for i := range g.pending {
+				if g.pending[i].Kind == EvResumed || g.pending[i].Kind == EvUnblocked {
+					g.pending[i].Notify = false
+				}
+			}
+		}
 		if version != previousVersion {
 			if g.d.NetworkDetails != nil {
 				details = g.d.NetworkDetails(previousVersion, version)
@@ -531,6 +568,12 @@ func (g *Guard) HandleProbe(now time.Time, r ProbeResult) {
 		g.startProbe(now)
 		return
 	}
+	if g.d.ProxyIdentity != nil && r.RouteProxy != g.lastProxy {
+		g.invalidate(now)
+		g.emit(now, Event{Kind: EvNetChanged, Details: []string{"source=system-proxy stale measurement"}})
+		g.startProbe(now)
+		return
+	}
 	if !freshProbe(g.probeStarted, now) {
 		g.invalidate(now)
 		g.emit(now, Event{Kind: EvNetChanged, Details: []string{"source=probe kind=expired-result; fresh verification required"}})
@@ -597,6 +640,7 @@ func (g *Guard) acceptGeneral(now time.Time, r ProbeResult) {
 
 	// IPv6 evidence remains relevant when the IPv4 checker is unavailable.
 	g.ip6, g.cc6 = r.IP6, r.Country6
+	g.votes6 = r.Votes6
 	g.ipv6Unknown, g.ipv6Conflicting = r.IPv6Unknown, r.IPv6Conflicting
 	g.ipv6Possible = r.IPv6Possible || r.IPv6Unknown || r.IPv6Conflicting || r.IP6 != ""
 	if r.Err != nil {
@@ -697,8 +741,11 @@ func (g *Guard) event(now time.Time, gr *group, kind EventKind, apps []string, n
 }
 
 func (g *Guard) toOK(now time.Time, gr *group) {
-	gr.recovering = false // verdict accepted a current result without ignored checks
 	g.resumePermitted(gr, now)
+	if g.staleRelease {
+		return
+	}
+	gr.recovering = false // verdict accepted a current result without ignored checks
 	if gr.status == Blocked {
 		g.emit(now, g.event(now, gr, EvUnblocked, gr.names(), true))
 	}
@@ -734,7 +781,19 @@ func (g *Guard) recordRelease(now time.Time, resumed []procs.Proc, cause string)
 }
 
 func (g *Guard) resume(gr *group) []procs.Proc {
-	return g.resumeMatching(gr, func(procs.Proc) bool { return true })
+	return g.resumeMatching(gr, nil)
+}
+
+// Only automatic releases depend on current network proof. The event loop
+// cannot process queued notifications while it is walking the suspended PIDs.
+func (g *Guard) releaseCurrent() bool {
+	if g.staleRelease || (g.d.ProxyIdentity != nil && g.d.ProxyIdentity() != g.lastProxy) ||
+		(g.d.NetworkError != nil && g.d.NetworkError() != nil) ||
+		(g.d.NetworkVersion != nil && g.d.NetworkVersion() != g.lastVersion) {
+		g.staleRelease = true
+		return false
+	}
+	return true
 }
 
 func (g *Guard) resumePermitted(gr *group, now time.Time) {
@@ -742,6 +801,7 @@ func (g *Guard) resumePermitted(gr *group, now time.Time) {
 	if len(resumed) == 0 {
 		return
 	}
+	g.autoReleased = true
 	e := g.event(now, gr, EvResumed, procs.AppNames(resumed), gr.reason != NetChanged && gr.reason != SettingsChanged && gr.status != Starting)
 	if gr.status == OK {
 		e.Reason = ProcessPolicyDenied
@@ -757,18 +817,42 @@ func (g *Guard) resumePermitted(gr *group, now time.Time) {
 func (g *Guard) resumeMatching(gr *group, permitted func(procs.Proc) bool) []procs.Proc {
 	var resumed []procs.Proc
 	for pid, p := range gr.frozen {
-		if !permitted(p) {
-			continue
+		if permitted != nil {
+			if !permitted(p) {
+				continue
+			}
+			if !g.releaseCurrent() {
+				break
+			}
 		}
-		err := g.d.Procs.Resume(p)
-		g.operation("resume", p, err)
-		if err == nil {
+		if g.resumeProcess(p) {
 			delete(gr.frozen, pid)
 			g.operation("freeze", p, nil)
 			resumed = append(resumed, p)
 		}
+		if permitted != nil && !g.releaseCurrent() {
+			break
+		}
 	}
 	return resumed
+}
+
+func (g *Guard) resumeProcess(p procs.Proc) bool {
+	err := g.d.Procs.Resume(p)
+	if errors.Is(err, procs.ErrResumeApplied) {
+		g.operation("resume-journal", procs.Proc{}, err)
+		err = nil
+	}
+	g.operation("resume", p, err)
+	return err == nil
+}
+
+func (g *Guard) flushResumes() {
+	if _, pending := g.failures[operationKey{op: "resume-journal"}]; pending {
+		if journal, ok := g.d.Procs.(interface{ FlushResumes() error }); ok {
+			g.operation("resume-journal", procs.Proc{}, journal.FlushResumes())
+		}
+	}
 }
 
 func (g *Guard) operation(op string, p procs.Proc, err error) {
@@ -778,8 +862,9 @@ func (g *Guard) operation(op string, p procs.Proc, err error) {
 		return
 	}
 	msg := fmt.Sprintf("%s PID %d (%s): %v", op, p.PID, p.Name, err)
-	if g.failures[key] != msg {
-		g.failures[key] = msg
+	failure := operationFailure{msg, errors.Is(err, procs.ErrNotApplied)}
+	if g.failures[key] != failure {
+		g.failures[key] = failure
 		e := Event{Kind: EvProcessError, Operation: op, Error: msg, Notify: true}
 		if p.PID != 0 {
 			name := p.App
@@ -792,12 +877,40 @@ func (g *Guard) operation(op string, p procs.Proc, err error) {
 	}
 }
 
+// Retire only confirmed no-ops when a suspension is no longer required.
+// The historical event remains available, as do ambiguous journal failures.
+func (g *Guard) clearObsoleteFreezeErrors(now time.Time) {
+	for key, failure := range g.failures {
+		if key.op != "freeze" || !failure.notApplied {
+			continue
+		}
+		if _, failed := g.failures[operationKey{op: "list"}]; failed {
+			continue
+		}
+		needed := false
+		for _, gr := range g.groups {
+			if p, ok := gr.frozen[key.pid]; ok && p.Created == key.created {
+				needed = true
+				break
+			}
+			for _, p := range gr.running {
+				if p.PID == key.pid && p.Created == key.created && !g.paused(now) &&
+					(gr.status != OK || !g.processAllowed(p, now)) {
+					needed = true
+					break
+				}
+			}
+		}
+		if !needed {
+			delete(g.failures, key)
+		}
+	}
+}
+
 func (g *Guard) retryReleases() []procs.Proc {
 	var resumed []procs.Proc
 	for pid, p := range g.releasing {
-		err := g.d.Procs.Resume(p)
-		g.operation("resume", p, err)
-		if err == nil {
+		if g.resumeProcess(p) {
 			delete(g.releasing, pid)
 			g.operation("freeze", p, nil)
 			resumed = append(resumed, p)
@@ -853,9 +966,7 @@ func (g *Guard) releaseUntargeted() []procs.Proc {
 	for _, gr := range g.groups {
 		for pid, p := range gr.frozen {
 			if g.ownerOf(p) == nil {
-				err := g.d.Procs.Resume(p)
-				g.operation("resume", p, err)
-				if err == nil {
+				if g.resumeProcess(p) {
 					delete(gr.frozen, pid)
 					g.operation("freeze", p, nil)
 					resumed = append(resumed, p)
@@ -919,6 +1030,7 @@ func (g *Guard) awaitingAppCheck(p procs.Proc) bool {
 }
 
 func (g *Guard) enforce(now time.Time) {
+	g.flushResumes()
 	g.recordRelease(now, g.retryReleases(), "protection removed")
 	all, err := g.d.Procs.List()
 	g.operation("list", procs.Proc{}, err)
@@ -950,9 +1062,7 @@ func (g *Guard) enforce(now time.Time) {
 	for _, gr := range g.groups {
 		for pid, held := range gr.frozen {
 			if current, ok := aliveNow[pid]; ok && current.Control && procs.SameProcess(current, held) {
-				err := g.d.Procs.Resume(held)
-				g.operation("resume", held, err)
-				if err == nil {
+				if g.resumeProcess(held) {
 					delete(gr.frozen, pid)
 					g.operation("freeze", held, nil)
 					controlReleased = append(controlReleased, held)
@@ -1177,11 +1287,21 @@ func (g *Guard) ReloadConfig(now time.Time, read func() (*config.Config, error))
 
 // Update changes the config from the menu or the panel and saves it.
 func (g *Guard) Update(now time.Time, fn func(*config.Config)) error {
+	return g.UpdateChecked(now, func(c *config.Config) error {
+		fn(c)
+		return nil
+	})
+}
+
+// UpdateChecked validates a change against the same snapshot that is saved.
+func (g *Guard) UpdateChecked(now time.Time, fn func(*config.Config) error) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	defer g.publish(now)
 	c := g.cfg.Clone()
-	fn(c)
+	if err := fn(c); err != nil {
+		return err
+	}
 	if err := g.persist(c); err != nil {
 		return err
 	}
@@ -1384,6 +1504,7 @@ func (g *Guard) Shutdown() {
 	}
 	g.probing = false
 	g.recordRelease(now, g.resumeAll(), "Zaslon exiting")
+	g.flushResumes()
 }
 
 func (g *Guard) Snapshot(now time.Time) Snapshot {

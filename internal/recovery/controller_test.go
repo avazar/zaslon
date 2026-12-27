@@ -192,11 +192,8 @@ func TestCrashWindowAfterResumeCannotDoubleResume(t *testing.T) {
 		}
 		return writeAtomic(path, b)
 	}
-	if c.Resume(testProc) == nil {
+	if err := c.Resume(testProc); !errors.Is(err, procs.ErrResumeApplied) {
 		t.Fatal("commit failure hidden")
-	}
-	if c.Resume(testProc) == nil || f.resumes != 1 {
-		t.Fatal("same controller repeated uncertain resume")
 	}
 	restarted, err := Open(dir, f)
 	if err != nil {
@@ -204,6 +201,13 @@ func TestCrashWindowAfterResumeCannotDoubleResume(t *testing.T) {
 	}
 	if restarted.Recover(false) == nil || f.resumes != 1 {
 		t.Fatal("restart repeated uncertain resume")
+	}
+	if c.Owns(testProc) || c.FlushResumes() != nil || c.Resume(testProc) != nil || f.resumes != 1 {
+		t.Fatal("live controller failed to commit the known release without a second OS resume")
+	}
+	restarted, err = Open(dir, f)
+	if err != nil || len(restarted.Entries()) != 0 {
+		t.Fatal("retry did not clear the durable intent", err)
 	}
 }
 

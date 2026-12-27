@@ -150,7 +150,7 @@ func reportEvent(r *app.Report, e guard.Event) {
 func reportBody(version string, s guard.Snapshot, a guard.Activity) string {
 	var r app.Report
 	cfg := s.Config
-	if Lang == "en" {
+	if config.DisplayLanguage() == "en" {
 		r.Line("**What did you do, what did you expect, and what happened?**\n\n**Diagnostics**\n```")
 	} else {
 		r.Line("**Что вы сделали, чего ожидали и что произошло?**\n\n**Диагностика**\n```")
@@ -174,7 +174,7 @@ func reportBody(version string, s guard.Snapshot, a guard.Activity) string {
 	}
 	r.Line("IPv4 %s votes=%d/%d need=%d conflict=%t", reportAddress(&r, s.IP, s.Country, cfg.Allow), s.Votes, len(cfg.IPServices), cfg.Need(), len(s.Others) > 0)
 	if cfg.CheckIPv6 {
-		r.Line("IPv6 %s unknown=%t conflict=%t", reportAddress(&r, s.IP6, s.Country6, cfg.Allow), s.IPv6Unknown, s.IPv6Conflicting)
+		r.Line("IPv6 %s votes=%d/%d need=%d unknown=%t conflict=%t", reportAddress(&r, s.IP6, s.Country6, cfg.Allow), s.Votes6, len(cfg.IPv6Services), cfg.Need6(), s.IPv6Unknown, s.IPv6Conflicting)
 	}
 	r.Line("\n15 min · pause=%d resume=%d", a.Freezes, a.Resumes)
 	for i, stat := range []guard.ExitStats{a.IPv4, a.IPv6} {

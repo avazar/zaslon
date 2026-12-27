@@ -59,6 +59,7 @@ func (g *Guard) rememberGeneral(r ProbeResult) {
 	if g.cfg.CheckIPv6 {
 		if r.IP6 != "" || r.IPv6Conflicting {
 			g.lastIPv6 = g.lastIPv6.observed(r.IP6, r.Country6)
+			g.lastIPv6.votes = r.Votes6
 			g.lastIPv6.conflicting = r.IPv6Conflicting
 		} else if !r.IPv6Unknown && !r.IPv6Possible {
 			g.lastIPv6 = exitEvidence{} // current enumeration confirms no available family
@@ -141,6 +142,11 @@ func (g *Guard) knownGeneralDenial(a config.Allow) Reason {
 		}
 		if g.lastIPv6.conflicting {
 			return IPv6Conflict
+		}
+		// A measured exit below quorum is not an unavailable service. Like
+		// IPv4 it needs fresh proof even if missing results can be ignored.
+		if g.lastIPv6.ip != "" && g.lastIPv6.votes < g.cfg.Need6() {
+			return IPv6Unconfirmed
 		}
 		if v4 == NoReason {
 			return v6

@@ -17,6 +17,19 @@ import (
 	"github.com/avazar/zaslon/internal/procs"
 )
 
+func TestDiagnosticIPv6Quorum(t *testing.T) {
+	c := config.Default()
+	r := guard.ProbeResult{IP: "192.0.2.1", Votes: 2, IP6: "2001:db8::1", Votes6: 1}
+	sample := generalSample(time.Now(), r, c)
+	if sample.family[0].Status == "quorum" || sample.family[1].Status != "quorum" {
+		t.Fatalf("expected insufficient votes only for IPv6: %+v", sample)
+	}
+	r.IPv6Conflicting = true
+	if generalSample(time.Now(), r, c).family[1].Status != "conflict" {
+		t.Fatal("low votes hid a conflicting exit")
+	}
+}
+
 func TestSharedDiagnosticRouteUsesEachAppsPolicy(t *testing.T) {
 	cfg := config.Default()
 	cfg.Apps = []string{"chatgpt", "codex"}

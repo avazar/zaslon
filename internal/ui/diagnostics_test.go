@@ -12,9 +12,9 @@ import (
 )
 
 func TestHistorySummaryAndFullLogUseTheSameMeasurement(t *testing.T) {
-	oldLang := Lang
-	t.Cleanup(func() { Lang = oldLang })
-	Lang = "ru"
+	oldLang := config.DisplayLanguage()
+	t.Cleanup(func() { config.SetDisplayLanguage(oldLang) })
+	config.SetDisplayLanguage("ru")
 	const endpoint = "https://service.example/cdn-cgi/trace"
 	e := guard.Event{Kind: guard.EvDomainCheck, Apps: []string{"Claude", "Codex"}, CheckID: 42,
 		Problems: []guard.CheckProblem{{Endpoint: endpoint, Family: "IPv6", Code: "timeout", Info: "context deadline exceeded"}}}
@@ -38,10 +38,10 @@ func TestHistorySummaryAndFullLogUseTheSameMeasurement(t *testing.T) {
 
 func TestDiagnosticEventsReachHistoryAndPersistentLog(t *testing.T) {
 	t.Setenv("ZASLON_DIR", t.TempDir())
-	oldLang := Lang
-	t.Cleanup(func() { Lang = oldLang })
+	oldLang := config.DisplayLanguage()
+	t.Cleanup(func() { config.SetDisplayLanguage(oldLang) })
 	for _, lang := range []string{"ru", "en"} {
-		Lang = lang
+		config.SetDisplayLanguage(lang)
 		e := guard.Event{At: time.Now(), Kind: guard.EvDomainCheck, Apps: []string{"fixture"}, Details: []string{"https://service.example/cdn-cgi/trace IPv4: HTTP 403\r\nforged log"}}
 		HeadlessRender(guard.Snapshot{Config: config.Default()}, []guard.Event{e})
 		line := EventLine(e)

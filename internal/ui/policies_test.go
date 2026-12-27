@@ -73,10 +73,10 @@ func TestIgnoredFailureIsWarningInPanelTrayAndNotifications(t *testing.T) {
 			t.Fatal("app warning missing")
 		}
 	}
-	old := Lang
-	defer func() { Lang = old }()
+	old := config.DisplayLanguage()
+	defer func() { config.SetDisplayLanguage(old) }()
 	for _, lang := range []string{"ru", "en"} {
-		Lang = lang
+		config.SetDisplayLanguage(lang)
 		if StatusLine(snap) != T("checks.ignored") {
 			t.Fatal("status hides the ignored check")
 		}

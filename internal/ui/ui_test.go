@@ -26,7 +26,7 @@ func TestMessagesComplete(t *testing.T) {
 
 func TestEveryEventHasText(t *testing.T) {
 	for _, lang := range []string{"ru", "en"} {
-		Lang = lang
+		config.SetDisplayLanguage(lang)
 		for k := guard.EvAutoAllowed; k <= guard.EvHoldReason; k++ {
 			e := guard.Event{At: time.Now(), Kind: k, IP: "1.2.3.4", Country: "NL", Apps: []string{"Claude"}, Dur: 20 * time.Second, Notify: true, Error: "fixture error"}
 			line := EventLine(e)
@@ -38,25 +38,26 @@ func TestEveryEventHasText(t *testing.T) {
 			}
 		}
 	}
-	Lang = "ru"
+	config.SetDisplayLanguage("ru")
 }
 
 func TestCountry(t *testing.T) {
-	Lang = "ru"
+	config.SetDisplayLanguage("ru")
 	useFlags = true
 	if got := Country("NL"); got != "🇳🇱 Нидерланды" {
 		t.Errorf("ru: %q", got)
 	}
-	Lang = "en"
+	config.SetDisplayLanguage("en")
 	useFlags = false
 	if got := Country("DE"); got != "Germany (DE)" {
 		t.Errorf("en/windows: %q", got)
 	}
-	Lang, useFlags = "ru", true
+	config.SetDisplayLanguage("ru")
+	useFlags = true
 }
 
 func TestStatusLine(t *testing.T) {
-	Lang = "ru"
+	config.SetDisplayLanguage("ru")
 	s := guard.Snapshot{Status: guard.Suspect, Reason: guard.IPNotAllowed, Config: config.Default()}
 	if got := StatusLine(s); got != "IP не разрешён: приложения приостановлены" {
 		t.Errorf("%q", got)
