@@ -33,9 +33,11 @@ const (
 	EvProcessError
 	EvDomainCheck // failed service measurements, including failures explicitly ignored by policy
 	EvHoldReason  // existing suspensions remain necessary for a different reason
+	EvPermission  // explicit permission edit in the panel
 )
 
 type Event struct {
+	Edit               PermissionEdit
 	ID                 uint64
 	CheckID            uint64
 	FirstCheck         uint64

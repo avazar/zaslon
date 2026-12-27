@@ -27,6 +27,7 @@ const (
 
 // Tray is the menu bar (macOS) / notification area (Windows, Linux) app.
 type Tray struct {
+	RequestReport func()
 	ObserveRoutes func(guard.Snapshot)
 	G             *guard.Guard
 	Version       string
@@ -191,7 +192,9 @@ func (t *Tray) loop() {
 		case <-t.mTrust.ClickedCh:
 			OpenPanel()
 		case <-t.mReport.ClickedCh:
-			_ = app.OpenURL(app.ReportURL(t.Version))
+			if t.RequestReport != nil {
+				t.RequestReport()
+			}
 		case <-t.mCheck.ClickedCh:
 			t.G.CheckNow(time.Now())
 		case <-t.mP15.ClickedCh:

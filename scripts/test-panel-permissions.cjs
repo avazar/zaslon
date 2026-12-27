@@ -34,6 +34,25 @@ test("cancelled permission never reaches the API", async () => {
   }
   assert.equal(requests, 0);
 });
+
+test("an IPv6 denial grants only the displayed IPv6 address or its country", async () => {
+  for (const [op, value] of [["allow_current_ip", "2001:db9::1"], ["allow_current_country", "RU"]]) {
+    const state = { ...fixture(), reason: "v6" };
+    const ok = await perform(op, {}, state, async grant => {
+      assert.equal(grant.value, value);
+      state.reason = "ip";
+      state.ip6 = "2001:db9::2";
+      state.country6.code = "DE";
+      return true;
+    }, async (_, data) => {
+      assert.equal(data.value, value);
+      return true;
+    });
+    assert.equal(ok, true);
+    assert.equal(await perform(op, {}, { ...fixture(), reason: "v6", ip6: "", country6: null },
+      async () => assert.fail("must not fall back to IPv4"), async () => assert.fail()), false);
+  }
+});
 test("app rules are copied before confirmation", async () => {
   const data = { app: "claude", ips: ["2001:db8::1"], countries: ["NL"] };
   const calls = [];

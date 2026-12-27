@@ -7,6 +7,58 @@ const { join } = require("node:path");
 
 const app = readFileSync(join(__dirname, "../internal/ui/panel/app.js"), "utf8");
 
+test("tray and panel preview the exact local draft before any external action", async () => {
+  const elements = { main: { dataset: {}, scrollTop: 0 }, nav: {}, ver: {}, "dark-theme": {},
+    permissionConfirm: { hidden: true }, reportPreview: {
+      open: false, showModal() { this.open = true; }, close() { this.open = false; },
+    } };
+  const requests = [], draft = "IP-1 (KZ)\nIP-2 (RU)";
+  const state = { lang: "ru", apps: [], version: "dev", reportRequested: true };
+  const ctx = vm.createContext({
+    document: { documentElement: {}, getElementById: id => elements[id] ||= {}, addEventListener() {} },
+    location: { hash: "#about" }, window: { addEventListener() {} }, setInterval() {},
+    fetch: async (url, opts = {}) => {
+      if (opts.method === "POST") requests.push([url, opts.body]);
+      return { ok: true, text: async () => JSON.stringify(state), json: async () => ({body: draft}) };
+    },
+  });
+  await vm.runInContext(app, ctx);
+  assert.equal(elements.reportPreview.open, true);
+  assert.equal(elements.reportBody.value, draft);
+  elements.reportCancel.onclick();
+  assert.equal(elements.reportPreview.open, false);
+  assert.deepEqual(requests, [["/api/report/preview", undefined]]);
+  await vm.runInContext("previewReport()", ctx);
+  state.reportRequested = false;
+  state.ip = "192.0.2.55";
+  await vm.runInContext("refresh(true)", ctx);
+  await elements.reportOpen.onclick();
+  assert.equal(requests.length, 3);
+  assert.equal(requests[2][0], "/api/do");
+  assert.deepEqual(JSON.parse(requests[2][1]), { op: "open_report", value: draft });
+});
+
+test("quick actions and permission feedback use the affected family and escape diagnostics", async () => {
+  const elements = { main: { dataset: {}, scrollTop: 0 }, nav: {}, ver: {}, "dark-theme": {} };
+  const state = { lang: "en", apps: [{ enabled: true, reason: "v6" }], reason: "v6", ip6: "2001:db8::1",
+    country6: { name: "Kazakhstan", code: "KZ" }, country: { name: "Netherlands", code: "NL" }, goos: "windows",
+    exitWarnings: [{ family: "IPv4", count: 8, countries: ["KZ", "RU"] }],
+    permissionNotice: { id: 8, title: "Saved", lines: ["<script>test</script>"] } };
+  const ctx = vm.createContext({
+    document: { documentElement: {}, getElementById: id => elements[id], addEventListener() {} },
+    location: { hash: "#about" }, window: { addEventListener() {} }, setInterval() {},
+    fetch: async () => ({ ok: true, text: async () => JSON.stringify(state), json: async () => [] }),
+  });
+  await vm.runInContext(app, ctx);
+  const html = vm.runInContext("heroActions() + editNotice() + exitWarnings()", ctx);
+  assert.match(html, /IPv6/);
+  assert.match(html, /Kazakhstan/);
+  assert.match(html, /KZ ↔ RU/);
+  assert.match(html, /&lt;script&gt;/);
+  assert.doesNotMatch(html, /Netherlands|<script>/);
+  assert.doesNotMatch(vm.runInContext("S.apps[0].rule = {}; heroActions()", ctx), /allow_current/);
+});
+
 test("old Networks links open trusted networks within Allowed in either language", async () => {
   for (const lang of ["ru", "en"]) {
     const main = { dataset: {}, scrollTop: 0 };

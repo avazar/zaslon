@@ -143,6 +143,10 @@ func run(tray bool) {
 	r.OnConfigError = func(err error) { app.Notify(ui.T("cfg.error.t"), ui.T("cfg.error.b", err)) }
 	stats := app.LoadStats()
 	srv := &ui.Server{G: r.G, Stats: stats, Version: version}
+	if runtime.GOOS == "windows" {
+		srv.StartPauseCapture = func() error { return processes.StartPauseCapture(ctx, app.Logf) }
+		srv.PauseCaptureState = processes.PauseCaptureState
+	}
 	if err := srv.Start(ctx); err != nil {
 		app.Logf("panel server: %v", err)
 	}
@@ -157,6 +161,7 @@ func run(tray bool) {
 			app.Logf("Recovery incomplete: %v", err)
 			app.Notify("Zaslon: recovery incomplete", "Run zaslon-recover for this profile. "+err.Error())
 		}
+		processes.WaitPauseCapture()
 		app.Logf("Zaslon stopped")
 	}
 
@@ -174,6 +179,7 @@ func run(tray bool) {
 		return
 	}
 	t := &ui.Tray{G: r.G, Version: version, OnQuit: stop, UpdateCheck: cfg.UpdateCheck, Stats: stats, ObserveRoutes: srv.ObserveRoutes}
+	t.RequestReport = srv.RequestReport
 	srv.UpdateAvailable, srv.InstallUpdate = t.UpdateAvailable, t.InstallUpdate
 	go func() {
 		<-sig
@@ -329,6 +335,7 @@ func currentIPs(ctx context.Context, v4Services, v6Services []string, check6 boo
 
 func allow(cfg *config.Config, args []string) error {
 	var what string
+	var added bool
 	switch {
 	case len(args) == 0:
 		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
@@ -341,21 +348,27 @@ func allow(cfg *config.Config, args []string) error {
 		if !r.Confirmed(cfg.Need()) {
 			return fmt.Errorf("IPv4 not confirmed: %d of %d required votes, conflicting addresses: %v", r.Votes, cfg.Need(), r.Others)
 		}
-		cfg.Allow.AddIP(r.IP)
+		added = cfg.Allow.AddIP(r.IP)
 		what = r.IP
 	case len(args[0]) == 2 && !strings.ContainsAny(args[0], ".:/"):
-		cfg.Allow.AddCountry(args[0])
+		added = cfg.Allow.AddCountry(args[0])
 		what = strings.ToUpper(args[0])
 	default:
 		if _, err := config.ParseIPOrNet(args[0]); err != nil {
 			return err
 		}
-		cfg.Allow.AddIP(args[0])
+		added = cfg.Allow.AddIP(args[0])
 		what = args[0]
 	}
 	if err := config.Save(app.ConfigPath(), cfg); err != nil {
+		app.Logf("CLI allow %s · %s · %s", guard.DiagnosticText(what), ui.T("edit.failed"), guard.DiagnosticText(err.Error()))
 		return err
 	}
+	result := "edit.saved"
+	if !added {
+		result = "edit.unchanged"
+	}
+	app.Logf("CLI allow %s · %s", guard.DiagnosticText(what), ui.T(result))
 	fmt.Println("allowed:", what)
 	return nil
 }

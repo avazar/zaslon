@@ -11,6 +11,7 @@ import (
 	"slices"
 	"sort"
 	"sync"
+	"time"
 
 	"github.com/avazar/zaslon/internal/procs"
 )
@@ -34,6 +35,7 @@ type Controller struct {
 	path    string
 	entries map[int]Entry
 	write   func(string, []byte) error
+	capture *pauseCapture // optional observation, protected by mu
 }
 
 func Open(dir string, backend procs.Controller) (*Controller, error) {
@@ -75,7 +77,17 @@ func (c *Controller) Entries() []Entry {
 	return out
 }
 
-func (c *Controller) save() error {
+func (c *Controller) save() (err error) {
+	if d := c.capture; d != nil && d.ended.IsZero() {
+		start := time.Now()
+		defer func() {
+			d.writes.add(time.Since(start))
+			if err == nil && len(c.entries) == 0 && !d.started.IsZero() {
+				d.ended = time.Now()
+				d.endCPU = d.cpu()
+			}
+		}()
+	}
 	version := 1
 	for _, e := range c.entries {
 		if e.Group != nil {
@@ -163,11 +175,13 @@ func (c *Controller) RememberFrozen(ps []procs.Proc) error {
 }
 
 func (c *Controller) List() ([]procs.Proc, error) {
+	start := time.Now()
 	all, err := c.os.List()
+	elapsed := time.Since(start)
 	if err != nil {
 		return nil, err
 	}
-	if err := c.pruneSnapshot(all); err != nil {
+	if err := c.pruneSnapshot(all, elapsed); err != nil {
 		return nil, err
 	}
 	return all, nil
@@ -197,6 +211,13 @@ func (c *Controller) Freeze(p procs.Proc) error {
 		} // never add another suspend count
 		return fmt.Errorf("PID %d: unfinished %s operation; recovery required", p.PID, e.Phase)
 	}
+	at := time.Time{}
+	d := c.capture
+	if d != nil && d.started.IsZero() {
+		at = time.Now()
+		d.startCPU = d.cpu()
+		d.writes = timing{}
+	}
 	c.entries[p.PID] = Entry{Process: p, Phase: "freezing"}
 	if err := c.save(); err != nil {
 		delete(c.entries, p.PID)
@@ -223,6 +244,13 @@ func (c *Controller) Freeze(p procs.Proc) error {
 		return err
 	}
 	c.entries[p.PID] = Entry{Process: p, Phase: "frozen", Group: group}
+	if d != nil && d.ended.IsZero() {
+		if d.started.IsZero() {
+			d.started = at
+			d.triggerScan = d.lastScan
+		}
+		d.newFrozen = append(d.newFrozen, frozenProcess{time.Now(), p.PID, p.PPID, p.Name, p.App})
+	}
 	return c.save()
 }
 
@@ -303,16 +331,19 @@ func (c *Controller) Close(p procs.Proc) error { return c.Kill(p) }
 // Prune removes only identities confirmed absent from a complete OS snapshot.
 // An inaccessible identity is retained, so access failures cannot erase recovery data.
 func (c *Controller) Prune() error {
-	all, err := c.os.List()
-	if err != nil {
-		return err
-	}
-	return c.pruneSnapshot(all)
+	_, err := c.List()
+	return err
 }
 
-func (c *Controller) pruneSnapshot(all []procs.Proc) error {
+func (c *Controller) pruneSnapshot(all []procs.Proc, elapsed time.Duration) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if d := c.capture; d != nil && d.ended.IsZero() {
+		d.lastScan = scanSample{len(all), elapsed.Microseconds()}
+		if !d.started.IsZero() {
+			d.scans.add(elapsed)
+		}
+	}
 	alive := map[int]procs.Proc{}
 	for _, p := range all {
 		alive[p.PID] = p

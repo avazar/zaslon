@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -82,7 +83,7 @@ func TestPublicIPKeepsLateConflictingResponse(t *testing.T) {
 			finish()
 			select {
 			case got := <-done:
-				if got.err != nil || got.r.IP != allowed || got.r.Votes != 2 ||
+				if got.err != nil || got.r.IP != allowed || got.r.Votes != 2 || !slices.Equal(got.r.Answers, []string{allowed, allowed, other}) ||
 					len(got.r.Others) != 1 || got.r.Others[0] != other || got.r.Confirmed(2) {
 					t.Fatalf("late conflict lost: %+v, %v", got.r, got.err)
 				}
@@ -108,13 +109,30 @@ func TestPublicIPTimeoutRetainsCompletedVotes(t *testing.T) {
 			}
 			start := time.Now()
 			r, err := publicIP(context.Background(), services, 500*time.Millisecond, false, nil)
-			if err != nil || r.IP != "203.0.113.10" || r.Votes != votes || r.Confirmed(2) != (votes == 2) {
+			if err != nil || r.IP != "203.0.113.10" || r.Votes != votes || r.Confirmed(2) != (votes == 2) || len(r.Answers) != len(services) || r.Answers[0] != "timeout" {
 				t.Fatalf("completed votes were lost or quorum changed: %+v, %v", r, err)
 			}
 			if time.Since(start) > 3*time.Second {
 				t.Fatal("unresponsive service exceeded the bounded check")
 			}
 		})
+	}
+}
+
+func TestServiceFailuresRetainOnlyCodes(t *testing.T) {
+	s := ipTestServer(t, false, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/bad":
+			fmt.Fprint(w, "private error body")
+		case "/v6":
+			fmt.Fprint(w, "2001:db8::1")
+		default:
+			http.Error(w, "private error", http.StatusForbidden)
+		}
+	})
+	r, err := publicIP(context.Background(), []string{s.URL + "/bad", s.URL + "/v6", s.URL}, time.Second, false, nil)
+	if !errors.Is(err, ErrOffline) || !slices.Equal(r.Answers, []string{"invalid", "family", "error"}) {
+		t.Fatal(r, err)
 	}
 }
 

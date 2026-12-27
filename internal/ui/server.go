@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/avazar/zaslon/internal/app"
@@ -42,16 +43,21 @@ type Server struct {
 	Stats   *app.Stats
 	Version string
 	// Optional hooks the tray provides.
-	UpdateAvailable func() string
-	InstallUpdate   func()
+	UpdateAvailable   func() string
+	InstallUpdate     func()
+	StartPauseCapture func() error
+	PauseCaptureState func() string
 
-	token     string
-	addr      string
-	panelMu   sync.Mutex
-	panel     *panelLease
-	closed    chan struct{}
-	routes    routeStore
-	ipCacheMu sync.Mutex
+	token           string
+	addr            string
+	panelMu         sync.Mutex
+	panel           *panelLease
+	closed          chan struct{}
+	routes          routeStore
+	ipCacheMu       sync.Mutex
+	reportRequested atomic.Bool
+	reportMu        sync.Mutex
+	reportDraft     string
 }
 
 const cookieName = "zaslon"
@@ -101,6 +107,7 @@ func (s *Server) Start(ctx context.Context) error {
 	mux.HandleFunc("GET /api/state", s.state)
 	mux.HandleFunc("GET /api/countries", func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, countryList()) })
 	mux.HandleFunc("POST /api/do", s.do)
+	mux.HandleFunc("POST /api/report/preview", s.previewReport)
 	mux.HandleFunc("GET /api/routes", s.routeView)
 	mux.HandleFunc("POST /api/routes/check", s.runRoutes)
 	mux.HandleFunc("POST /api/routes/compare", s.compareRoutes)
@@ -228,7 +235,7 @@ func panelStatus(s guard.Snapshot) string {
 
 func (s *Server) state(w http.ResponseWriter, _ *http.Request) {
 	now := time.Now()
-	snap := s.G.Snapshot(now)
+	snap, activity := s.G.Diagnostics(now)
 	cfg := snap.Config
 	running := map[string]bool{}
 	for _, p := range snap.Running {
@@ -300,8 +307,12 @@ func (s *Server) state(w http.ResponseWriter, _ *http.Request) {
 		if e.Repeats > 0 {
 			details = append(details, e.FirstAt.Local().Format("02.01 15:04:05")+" → "+e.At.Local().Format("02.01 15:04:05"))
 		}
+		kind := eventKind(e.Kind)
+		if e.Kind == guard.EvPermission && e.Error != "" {
+			kind = "bad"
+		}
 		hist = append(hist, map[string]any{"id": e.ID, "time": e.At.Local().Format("15:04:05"), "date": e.At.Local().Format("02.01"),
-			"text": eventMessage(e, false), "details": details, "kind": eventKind(e.Kind)})
+			"text": eventMessage(e, false), "details": details, "kind": kind})
 	}
 	var trusted []map[string]any
 	for _, n := range cfg.TrustedNetworks {
@@ -319,8 +330,17 @@ func (s *Server) state(w http.ResponseWriter, _ *http.Request) {
 			pausedUntil = snap.PausedUntil.Format("15:04")
 		}
 	}
+	pauseCapture := ""
+	if s.PauseCaptureState != nil {
+		pauseCapture = s.PauseCaptureState()
+	}
 	writeJSON(w, map[string]any{
-		"lang": Lang, "goos": runtime.GOOS, "version": s.Version,
+		"permissionNotice": permissionNotice(snap, activity),
+		"exitWarnings":     exitWarnings(activity),
+		"serviceChecks":    serviceChecks(activity),
+		"reportRequested":  s.reportRequested.Load(),
+		"pauseCapture":     pauseCapture,
+		"lang":             Lang, "goos": runtime.GOOS, "version": s.Version,
 		"status": panelStatus(snap), "statusText": StatusLine(snap), "reason": reasonKey(snap.Reason),
 		"paused": snap.Paused(), "pausedUntil": pausedUntil,
 		"ip": snap.IP, "country": countryOf(snap.Country), "domainCountry": countryOf(snap.DomainCountry), "ip6": snap.IP6, "country6": countryOf(snap.Country6), "ipv6Unknown": snap.IPv6Unknown,
@@ -362,6 +382,8 @@ func eventKind(k guard.EventKind) string {
 // ---- actions ----
 
 type action struct {
+	Current   bool            `json:"current"`
+	IPv6      bool            `json:"ipv6"`
 	Op        string          `json:"op"`
 	Value     string          `json:"value"`
 	App       string          `json:"app"`
@@ -405,6 +427,11 @@ func (s *Server) apply(a action) error {
 	now := time.Now()
 	g := s.G
 	switch a.Op {
+	case "capture_next_pause":
+		if s.StartPauseCapture == nil {
+			return errors.New("pause diagnostics unavailable")
+		}
+		return s.StartPauseCapture()
 	case "allow_current_ip":
 		if a.Value == "" {
 			return errors.New("confirm the exact IP before allowing it")
@@ -415,12 +442,10 @@ func (s *Server) apply(a action) error {
 			return errors.New("confirm the exact country before allowing it")
 		}
 		return s.editAllow(now, action{Op: "add_country", Value: a.Value})
-	case "add_ip", "remove_ip", "add_country", "remove_country":
+	case "add_ip", "remove_ip", "add_country", "remove_country", "set_rule", "remove_rule":
 		return s.editAllow(now, a)
 	case "toggle_app":
 		return g.ToggleApp(now, a.App)
-	case "set_rule":
-		return s.setRule(now, a)
 	case "set_domains":
 		a.App = strings.ToLower(strings.TrimSpace(a.App))
 		current := g.Snapshot(now).Config
@@ -464,8 +489,6 @@ func (s *Server) apply(a action) error {
 			}
 			c.DomainChecksEnabled[a.App] = *a.Enabled
 		})
-	case "remove_rule":
-		return g.Update(now, func(c *config.Config) { delete(c.AppRules, a.App) })
 	case "remove_custom":
 		return g.Update(now, func(c *config.Config) {
 			c.CustomApps = slices.DeleteFunc(c.CustomApps, func(x config.CustomApp) bool { return strings.ToLower(x.Name) == a.App })
@@ -499,8 +522,9 @@ func (s *Server) apply(a action) error {
 			return errors.New(T("panel.err.trust"))
 		}
 	case "untrust_network":
-		return g.Update(now, func(c *config.Config) {
+		return g.EditPermission(now, guard.PermissionEdit{Op: a.Op, Value: a.Value}, func(c *config.Config) error {
 			c.TrustedNetworks = slices.DeleteFunc(c.TrustedNetworks, func(n config.TrustedNetwork) bool { return n.ID == a.Value })
+			return nil
 		})
 	case "rename_network":
 		return g.Update(now, func(c *config.Config) {
@@ -528,8 +552,14 @@ func (s *Server) apply(a action) error {
 		return app.OpenFile(app.ConfigPath())
 	case "open_log":
 		return app.OpenFile(app.LogPath())
-	case "report":
-		return app.OpenURL(app.ReportURL(s.Version))
+	case "open_report":
+		s.reportMu.Lock()
+		matches := a.Value != "" && a.Value == s.reportDraft
+		s.reportMu.Unlock()
+		if !matches {
+			return errors.New(T("edit.preview_again"))
+		}
+		return app.OpenURL(app.ReportURL(a.Value))
 	case "open_url":
 		if a.Value == app.RepoURL || strings.HasPrefix(a.Value, app.RepoURL+"/") {
 			return app.OpenURL(a.Value)
@@ -548,65 +578,63 @@ func (s *Server) apply(a action) error {
 
 func (s *Server) editAllow(now time.Time, a action) error {
 	v := strings.TrimSpace(a.Value)
-	switch a.Op {
-	case "add_ip":
-		if _, err := config.ParseIPOrNet(v); err != nil {
-			return err
-		}
-	case "add_country":
+	if a.Op == "add_country" {
 		v = strings.ToUpper(v)
-		if len(v) != 2 {
-			return errors.New(T("panel.err.country"))
-		}
 	}
-	target := func(c *config.Config) *config.Allow {
-		if a.App == "" {
-			return &c.Allow
-		}
-		r := c.AppRules[a.App]
-		return &r
+	edit := guard.PermissionEdit{Op: a.Op, App: a.App, Value: v, Current: a.Current, IPv6: a.IPv6}
+	if a.Op == "set_rule" {
+		edit.Value = strings.Join(append(slices.Clone(a.IPs), a.Countries...), ", ")
 	}
-	return s.G.Update(now, func(c *config.Config) {
-		if a.App != "" && c.AppRules == nil {
-			c.AppRules = map[string]config.Allow{}
+	return s.G.EditPermission(now, edit, func(c *config.Config) error {
+		al := c.Allow
+		if a.App != "" {
+			al = c.AppRules[a.App]
 		}
-		al := target(c)
 		switch a.Op {
 		case "add_ip":
+			if _, err := config.ParseIPOrNet(v); err != nil {
+				return err
+			}
 			al.AddIP(v)
 		case "remove_ip":
 			al.RemoveIP(v)
 		case "add_country":
+			if len(v) != 2 {
+				return errors.New(T("panel.err.country"))
+			}
 			al.AddCountry(v)
 		case "remove_country":
 			al.RemoveCountry(v)
+		case "remove_rule":
+			delete(c.AppRules, a.App)
+			return nil
+		case "set_rule":
+			if a.App == "" {
+				return errors.New("missing app")
+			}
+			al = config.Allow{}
+			for _, ip := range a.IPs {
+				if _, err := config.ParseIPOrNet(ip); err != nil {
+					return err
+				}
+				al.AddIP(ip)
+			}
+			for _, cc := range a.Countries {
+				if len(cc) != 2 {
+					return errors.New(T("panel.err.country"))
+				}
+				al.AddCountry(cc)
+			}
+			if al.IsEmpty() {
+				al = c.Allow
+			}
 		}
 		if a.App != "" {
-			c.AppRules[a.App] = *al
+			c.AppRules[a.App] = al
+		} else {
+			c.Allow = al
 		}
-	})
-}
-
-func (s *Server) setRule(now time.Time, a action) error {
-	rule := config.Allow{}
-	for _, ip := range a.IPs {
-		if _, err := config.ParseIPOrNet(ip); err != nil {
-			return err
-		}
-		rule.AddIP(ip)
-	}
-	for _, cc := range a.Countries {
-		rule.AddCountry(cc)
-	}
-	if rule.IsEmpty() {
-		// A rule that allows nothing would keep the app frozen forever; start from the shared list.
-		rule = s.G.Snapshot(now).Config.Allow
-	}
-	return s.G.Update(now, func(c *config.Config) {
-		if c.AppRules == nil {
-			c.AppRules = map[string]config.Allow{}
-		}
-		c.AppRules[a.App] = rule
+		return nil
 	})
 }
 

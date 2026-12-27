@@ -60,9 +60,12 @@ func getText(ctx context.Context, c *http.Client, u string) (string, error) {
 
 // IPResult is what the IP services said.
 type IPResult struct {
-	IP     string   // the address most services agree on
-	Votes  int      // how many services returned it
-	Others []string // different addresses other services returned: a sign of a leak or a lying service
+	// Answers follows the configured service order. Only canonical addresses or
+	// fixed failure codes are retained, never HTTP bodies or transport errors.
+	Answers []string
+	IP      string   // the address most services agree on
+	Votes   int      // how many services returned it
+	Others  []string // different addresses other services returned: a sign of a leak or a lying service
 }
 
 // Confirmed reports whether at least need services agree and none disagrees.
@@ -85,32 +88,43 @@ func publicIP(parent context.Context, services []string, timeout time.Duration, 
 		network = "tcp6"
 	}
 	c := client(proxy, timeout, network)
-	answers := make(chan string, len(services))
+	answers := make([]string, len(services))
 	var wg sync.WaitGroup
-	for _, s := range services {
-		wg.Add(1)
-		go func(u string) {
-			defer wg.Done()
+	for i, u := range services {
+		wg.Go(func() {
 			t, err := getText(ctx, c, u)
 			a, perr := netip.ParseAddr(t)
-			if err != nil || perr != nil || a.Is4() == v6 || a.Is4In6() {
-				return
+			var networkErr net.Error
+			switch {
+			case errors.Is(err, context.DeadlineExceeded) || errors.As(err, &networkErr) && networkErr.Timeout():
+				answers[i] = "timeout"
+			case err != nil:
+				answers[i] = "error"
+			case perr != nil:
+				answers[i] = "invalid"
+			case a.Is4() == v6 || a.Is4In6():
+				answers[i] = "family"
+			default:
+				answers[i] = a.String()
 			}
-			answers <- a.String()
-		}(s)
+		})
 	}
-	go func() { wg.Wait(); close(answers) }()
+	wg.Wait()
 
 	votes := map[string]int{}
-	for ip := range answers {
-		votes[ip]++
+	for _, ip := range answers {
+		if _, err := netip.ParseAddr(ip); err == nil {
+			votes[ip]++
+		}
 	}
 	// A cancelled/superseded check cannot publish its partial successes. The
 	// collection's own timeout may still yield enough completed responses.
 	if err := parent.Err(); err != nil {
 		return IPResult{}, err
 	}
-	return tally(votes)
+	r, err := tally(votes)
+	r.Answers = answers
+	return r, err
 }
 
 func tally(votes map[string]int) (IPResult, error) {

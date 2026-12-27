@@ -66,11 +66,14 @@ func eventMessage(e guard.Event, full bool) string {
 				if e.Reason == guard.IPNotAllowed && e.IP != "" {
 					reason = T("hist.denied", IPWithCountry(e.IP, e.Country))
 				}
+				if e.Reason == guard.IPv6Leak && e.IP6 != "" {
+					reason = "IPv6 · " + T("hist.denied", IPWithCountry(e.IP6, e.Country6))
+				}
 				parts = append(parts, reason)
 			}
 		}
-	case guard.EvProcessError:
-		if full {
+	case guard.EvProcessError, guard.EvPermission:
+		if full && e.Error != "" {
 			parts = append(parts, e.Error)
 		}
 	case guard.EvResumed:
@@ -118,7 +121,7 @@ func eventDetails(e guard.Event) []string {
 	if e.RetryFamily != "" {
 		details = append(details, endpointLabel(e.Domain, e.RetryFamily, true))
 	}
-	if e.Kind == guard.EvProcessError {
+	if e.Error != "" && (e.Kind == guard.EvProcessError || e.Kind == guard.EvPermission) {
 		details = append(details, e.Error)
 	}
 	return append(details, e.Details...)

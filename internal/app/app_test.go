@@ -8,16 +8,17 @@ import (
 	"github.com/avazar/zaslon/internal/guard"
 )
 
-func TestMask(t *testing.T) {
-	in := "2026-11-03 14:05:33 IP 64.137.54.87 v6 2a02:2698:1:2::5 net 5c:62:8b:c0:3e:c6 allow 10.0.0.0/8"
-	got := Mask(in)
-	for _, leak := range []string{"64.137", "2a02", "5c:62", "10.0.0.0"} {
-		if strings.Contains(got, leak) {
-			t.Fatalf("%q still in %q", leak, got)
-		}
+func TestReportAliasesAndBudget(t *testing.T) {
+	var r Report
+	r.Line("14:05:33 %s %s %s", r.Alias("IP", "64.137.54.87"), r.Alias("IP", "2a02:2698:1:2::5"), r.Alias("IP", "2a02:2698:1:2:0:0:0:5"))
+	r.Line("%s", strings.Repeat("я", 2000))
+	r.Line("end")
+	if got := r.Body(); got != "14:05:33 IP-1 IP-2 IP-2\nend\n...\n```\n" {
+		t.Fatal(got)
 	}
-	if !strings.Contains(got, "14:05:33") {
-		t.Fatalf("time got masked: %q", got)
+	var next Report
+	if next.Alias("IP", "2a02:2698:1:2::5") != "IP-1" {
+		t.Fatal("cross-report alias")
 	}
 }
 

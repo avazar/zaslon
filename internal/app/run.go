@@ -190,6 +190,7 @@ func (r *Runner) probe(c *config.Config, id uint64, plan guard.ProbePlan) func()
 			wg.Go(func() {
 				start := time.Now()
 				v4, err := netwatch.PublicIP(ctx, c.IPServices, httpTimeout, false)
+				res.Answers = v4.Answers
 				res.RouteTime[0] = time.Since(start)
 				res.IP, res.Votes, res.Others, res.Err = v4.IP, v4.Votes, v4.Others, err
 				if err == nil {
@@ -200,6 +201,7 @@ func (r *Runner) probe(c *config.Config, id uint64, plan guard.ProbePlan) func()
 				wg.Go(func() {
 					start := time.Now()
 					v6, err := netwatch.PublicIP(ctx, c.IPv6Services, httpTimeout, true)
+					res.Answers6, res.Votes6 = v6.Answers, v6.Votes
 					res.RouteTime[1] = time.Since(start)
 					if err == nil {
 						res.IP6 = v6.IP

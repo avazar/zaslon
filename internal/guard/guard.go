@@ -94,24 +94,26 @@ type ProbePlan struct {
 }
 
 type ProbeResult struct {
-	RouteTime       [2]time.Duration // HTTP measurement only, before country lookup
-	RouteProxy      string           // opaque proxy identity for diagnostic presentation
-	Retry           chan bool        // buffered reply to a family timeout, after enforcement
-	Part            ProbePart
-	Sample          DomainResult
-	SampleIPv6      bool
-	ID              uint64 // identifies one check; superseded/duplicate results are ignored
-	IP, Country     string
-	Votes           int      // how many IP services agreed on IP
-	Others          []string // other addresses some services reported
-	IP6, Country6   string   // public IPv6, empty if there is none
-	IPv6Unknown     bool
-	IPv6Possible    bool // current network requires IPv6 evidence for missing/stale domain results
-	IPv6Conflicting bool
-	DNS, DNSCountry string // public address of the DNS resolver in use
-	NetID           string // identifies the local network (the router's MAC)
-	Err             error
-	Domains         map[string][]DomainResult // nil when service measurements were not requested
+	Answers, Answers6 []string // address or failure code per configured IP service
+	Votes6            int
+	RouteTime         [2]time.Duration // HTTP measurement only, before country lookup
+	RouteProxy        string           // opaque proxy identity for diagnostic presentation
+	Retry             chan bool        // buffered reply to a family timeout, after enforcement
+	Part              ProbePart
+	Sample            DomainResult
+	SampleIPv6        bool
+	ID                uint64 // identifies one check; superseded/duplicate results are ignored
+	IP, Country       string
+	Votes             int      // how many IP services agreed on IP
+	Others            []string // other addresses some services reported
+	IP6, Country6     string   // public IPv6, empty if there is none
+	IPv6Unknown       bool
+	IPv6Possible      bool // current network requires IPv6 evidence for missing/stale domain results
+	IPv6Conflicting   bool
+	DNS, DNSCountry   string // public address of the DNS resolver in use
+	NetID             string // identifies the local network (the router's MAC)
+	Err               error
+	Domains           map[string][]DomainResult // nil when service measurements were not requested
 }
 
 type Deps struct {
@@ -201,13 +203,15 @@ type Guard struct {
 	lastIPv4, lastIPv6  exitEvidence
 	serviceEvidence     map[serviceSource]serviceEvidence
 
-	counters    Counters
-	history     []Event
-	eventID     uint64
-	pauseStarts map[int]pauseStart
-	listener    func(Snapshot, []Event)
-	pending     []Event
-	lastKey     string
+	counters      Counters
+	activity      activity
+	decisionCheck uint64 // only while applying an accepted probe result
+	history       []Event
+	eventID       uint64
+	pauseStarts   map[int]pauseStart
+	listener      func(Snapshot, []Event)
+	pending       []Event
+	lastKey       string
 }
 
 type operationKey struct {
@@ -332,10 +336,15 @@ func (g *Guard) dnsLeak(a config.Allow) bool {
 
 func (g *Guard) emit(now time.Time, e Event) {
 	e.At = now
+	if e.CheckID == 0 {
+		e.CheckID = g.decisionCheck
+	}
 	switch e.Kind {
 	case EvFrozen:
+		g.activity.countPause(now, true)
 		g.counters.Freezes++
 	case EvResumed:
+		g.activity.countPause(now, false)
 		if e.Reason != NoReason {
 			g.counters.Saves++
 		}
@@ -347,6 +356,7 @@ func (g *Guard) emit(now time.Time, e Event) {
 	g.eventID++
 	e.ID = g.eventID
 	g.foldRepeatedCheck(&e)
+	g.activity.recordDecision(e)
 	g.history = append(g.history, e)
 	if len(g.history) > historyLen {
 		g.history = g.history[len(g.history)-historyLen:]
@@ -527,6 +537,8 @@ func (g *Guard) HandleProbe(now time.Time, r ProbeResult) {
 		g.startProbe(now)
 		return
 	}
+	g.decisionCheck = r.ID
+	defer func() { g.decisionCheck = 0 }()
 	if r.Part != CompleteProbe {
 		if g.checkingDomains {
 			g.handleProgress(now, r)
@@ -572,6 +584,7 @@ func (g *Guard) HandleProbe(now time.Time, r ProbeResult) {
 }
 
 func (g *Guard) acceptGeneral(now time.Time, r ProbeResult) {
+	g.recordGeneral(now, r)
 	g.routeTime, g.routeProxy = r.RouteTime, r.RouteProxy
 	g.measuredAt = g.probeStarted
 	g.rememberGeneral(r)
@@ -598,7 +611,7 @@ func (g *Guard) acceptGeneral(now time.Time, r ProbeResult) {
 	if g.offline && !g.hasDomainTargets() {
 		g.emit(now, Event{Kind: EvOnline, IP: r.IP, Country: r.Country})
 	} else if g.ip != "" && r.IP != g.ip {
-		g.emit(now, Event{Kind: EvIPChanged, IP: r.IP, Country: r.Country})
+		g.emit(now, Event{Kind: EvIPChanged, IP: r.IP, Country: r.Country, CheckID: r.ID})
 	}
 	g.offline, g.ip, g.country = false, r.IP, r.Country
 	g.ip6, g.cc6, g.votes, g.others = r.IP6, r.Country6, r.Votes, r.Others
@@ -1238,14 +1251,11 @@ func (g *Guard) SaveTrustedNetwork(now time.Time, expected, name string) (bool, 
 	if name = strings.TrimSpace(name); name == "" {
 		name = g.netID
 	}
-	c := g.cfg.Clone()
-	c.TrustedNetworks = append(c.TrustedNetworks, config.TrustedNetwork{Name: name, ID: g.netID})
-	if err := g.persist(c); err != nil {
-		return false, err
-	}
-	g.emit(now, Event{Kind: EvTrusted, Network: name})
-	g.apply(now, c)
-	return true, nil
+	err := g.editPermission(now, PermissionEdit{Op: "trust_network", Value: name}, func(c *config.Config) error {
+		c.TrustedNetworks = append(c.TrustedNetworks, config.TrustedNetwork{Name: name, ID: g.netID})
+		return nil
+	})
+	return err == nil, err
 }
 
 // ToggleApp turns a built-in preset on or off.

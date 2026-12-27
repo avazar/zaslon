@@ -203,6 +203,9 @@ input:focus, select:focus { outline: 2px solid color-mix(in srgb, var(--accent) 
 .legend i { display: inline-block; width: 9px; height: 9px; border-radius: 3px; margin-right: 6px; vertical-align: 0; }
 
 .hist { --hist-time: 92px; --hist-gap: 12px; overflow: hidden; }
+.service-checks { margin-bottom: 14px; }
+.service-checks > summary { cursor: pointer; color: var(--accent); font-weight: 600; padding: 6px 0; }
+.service-checks[open] > summary { margin-bottom: 6px; }
 .hist > * + * { border-top: 1px solid var(--line); }
 .hist-row { display: grid; grid-template-columns: 9px var(--hist-time) minmax(0, 1fr) 10px; align-items: baseline; gap: var(--hist-gap); padding: 10px 18px; }
 .hist-body { min-width: 0; overflow-wrap: anywhere; }
@@ -221,6 +224,8 @@ input:focus, select:focus { outline: 2px solid color-mix(in srgb, var(--accent) 
 
 .banner { display: flex; align-items: center; gap: 12px; padding: 12px 16px; margin-bottom: 14px; border-radius: 12px; background: color-mix(in srgb, var(--accent) 12%, var(--card)); }
 .banner .grow { flex: 1; }
+.edit-notice { align-items: flex-start; line-height: 1.5; overflow-wrap: anywhere; }
+.edit-notice.failed { background: var(--warn-bg); }
 .trust-notice { display:flex; align-items:flex-start; gap:10px; margin-bottom:10px; padding:12px 16px; border-radius:10px; background:var(--warn-bg); }
 .trust-notice svg { display:block; width:18px; height:18px; color:var(--warn); }
 .trust-notice p { margin:0; }
@@ -249,6 +254,11 @@ input:focus, select:focus { outline: 2px solid color-mix(in srgb, var(--accent) 
 .confirm-card p { color: var(--muted); }
 .confirm-card pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; background: var(--bg); padding: 12px; border-radius: 8px; }
 .confirm-card .row { justify-content: flex-end; flex-wrap: wrap; }
+#reportPreview { width: min(94vw, 760px); margin: auto; border: 0; }
+#reportPreview::backdrop { background: rgba(0,0,0,.4); }
+#reportPreview textarea { width: 100%; height: 45vh; resize: vertical; font: 13px/1.5 ui-monospace, monospace; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 12px; }
+#reportPreview .row { margin-top: 16px; }
+#reportPreview p { margin: 10px 0; }
 
 @media (max-width: 720px) {
   .shell { grid-template-columns: minmax(0,1fr); grid-template-rows:auto minmax(0,1fr); }

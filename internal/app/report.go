@@ -1,59 +1,67 @@
 package app
 
 import (
-	"bufio"
 	"fmt"
+	"net/netip"
 	"net/url"
-	"os"
-	"regexp"
-	"runtime"
 	"strings"
 )
 
-var (
-	ipv4Re = regexp.MustCompile(`\b\d{1,3}(\.\d{1,3}){3}(/\d+)?\b`)
-	ipv6Re = regexp.MustCompile(`\b[0-9a-fA-F]{1,4}(:[0-9a-fA-F]{0,4}){2,7}(/\d+)?\b`)
-	macRe  = regexp.MustCompile(`\b[0-9a-fA-F]{2}(:[0-9a-fA-F]{2}){5}\b`)
-)
-
-// Mask hides addresses in log lines before they leave the computer.
-func Mask(s string) string {
-	s = macRe.ReplaceAllString(s, "xx:xx:xx:xx:xx:xx")
-	s = ipv6Re.ReplaceAllStringFunc(s, func(m string) string {
-		if strings.Count(m, ":") < 2 || regexp.MustCompile(`^\d{2}:\d{2}(:\d{2})?$`).MatchString(m) {
-			return m // a time like 14:05:33, not an address
-		}
-		return "x:x::x"
-	})
-	return ipv4Re.ReplaceAllString(s, "x.x.x.x")
+// Report contains only explicitly selected diagnostic fields. Never pass log
+// lines, raw error messages or a serialized config to Line.
+type Report struct {
+	body    strings.Builder
+	used    int
+	omitted bool
+	aliases map[string]map[string]string
 }
 
-func lastLines(path string, n int) []string {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil
+// Alias is stable only inside this report. Equivalent IPv6 spellings get the
+// same label. Neither address hashes nor a mapping leave this process.
+func (r *Report) Alias(kind, value string) string {
+	if value == "" {
+		return "-"
 	}
-	defer f.Close()
-	var lines []string
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		lines = append(lines, sc.Text())
-		if len(lines) > n {
-			lines = lines[1:]
+	if kind == "IP" {
+		if a, err := netip.ParseAddr(value); err == nil {
+			value = a.WithZone("").String()
 		}
 	}
-	return lines
+	if r.aliases == nil {
+		r.aliases = make(map[string]map[string]string)
+	}
+	m := r.aliases[kind]
+	if m == nil {
+		m = make(map[string]string)
+		r.aliases[kind] = m
+	}
+	if m[value] == "" {
+		m[value] = fmt.Sprintf("%s-%d", kind, len(m)+1)
+	}
+	return m[value]
 }
 
-// ReportURL opens a new GitHub issue with the version, the system and the end of
-// the log filled in. IPs and MACs are masked; the user sees everything before sending.
-func ReportURL(version string) string {
-	log := Mask(strings.Join(lastLines(LogPath(), 40), "\n"))
-	if len(log) > 4000 {
-		log = log[len(log)-4000:]
+// Budget the encoded draft URL, including non-ASCII text. Keep complete lines
+// and reserve room for the omission marker and closing code fence.
+func (r *Report) Line(format string, args ...any) {
+	line := fmt.Sprintf(format, args...) + "\n"
+	n := len(url.QueryEscape(line))
+	if r.used+n > 7400 {
+		r.omitted = true
+		return
 	}
-	body := fmt.Sprintf("**Что случилось**\n\n<!-- опишите, что делали и что пошло не так -->\n\n"+
-		"**Система**\n\nZaslon %s · %s/%s\n\n**Журнал** (адреса скрыты)\n\n```\n%s\n```\n",
-		version, runtime.GOOS, runtime.GOARCH, log)
-	return RepoURL + "/issues/new?" + url.Values{"title": {""}, "body": {body}}.Encode()
+	r.body.WriteString(line)
+	r.used += n
+}
+
+func (r *Report) Body() string {
+	end := "```\n"
+	if r.omitted {
+		end = "...\n" + end
+	}
+	return r.body.String() + end
+}
+
+func ReportURL(body string) string {
+	return RepoURL + "/issues/new?" + url.Values{"body": {body}}.Encode()
 }

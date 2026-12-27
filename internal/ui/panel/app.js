@@ -5,6 +5,11 @@
 
 const L = {
   ru: {
+    report_title: "Проверьте отчёт", report_open: "Открыть черновик на GitHub", report_copy: "Скопировать", report_copied: "Отчёт скопирован",
+    report_hint: "В отчёте видны страны, встроенные приложения и результаты проверок. Адреса и пользовательские названия заменены метками. При открытии черновика текст будет передан GitHub. Опубликовать его можно только там.",
+    report_error: "Не удалось открыть отчёт. Попробуйте ещё раз.", report_copy_manual: "Текст выделен. Скопируйте его с клавиатуры.",
+    dismiss: "Скрыть", service_checks: "Ответы сервисов IP", unstable: "Страна выхода часто меняется",
+    changes: "Смен за 15 минут", check_vpn: "Проверьте настройки VPN и раздельной маршрутизации.",
     protection_error: "Ошибка защиты",
     checks: "Проверка",
     confirm_title: "Подтвердите разрешение", confirm_accept: "Разрешить", confirm_cancel: "Отмена",
@@ -67,6 +72,11 @@ const L = {
     history_empty: "Пока ничего не случилось", paused_until: "Пауза до", paused_forever: "Пауза до перезапуска",
   },
   en: {
+    report_title: "Review your report", report_open: "Open draft on GitHub", report_copy: "Copy", report_copied: "Report copied",
+    report_hint: "The report includes countries, built-in apps and check results. Addresses and custom names are replaced with labels. Opening the draft sends this text to GitHub. You decide whether to publish it there.",
+    report_error: "Could not open the report. Try again.", report_copy_manual: "Text selected. Use your keyboard to copy it.",
+    dismiss: "Dismiss", service_checks: "IP service responses", unstable: "Exit country changes frequently",
+    changes: "Changes in 15 minutes", check_vpn: "Check your VPN and split tunneling settings.",
     protection_error: "Protection error",
     checks: "Network check",
     confirm_title: "Confirm permission", confirm_accept: "Allow", confirm_cancel: "Cancel",
@@ -162,6 +172,9 @@ let refreshID = 0, receivedID = 0;
 const t = (k) => (L[S?.lang] || L.ru)[k] || L.en[k] || k;
 
 async function api(op, data = {}) {
+  if (op === "allow_current_ip" || op === "allow_current_country") {
+    data = { ...data, current: true, ipv6: S.reason === "v6" };
+  }
   return ZaslonPermissions.perform(op, data, S, confirmPermission, send);
 }
 
@@ -224,6 +237,46 @@ function toast(msg) {
   toastTimer = setTimeout(() => (el.hidden = true), 3500);
 }
 
+let loadingReport = false;
+async function previewReport() {
+  const dialog = document.getElementById("reportPreview");
+  if (loadingReport || dialog.open || !document.getElementById("permissionConfirm").hidden) return;
+  loadingReport = true;
+  try {
+    const response = await fetch("/api/report/preview", { method: "POST" });
+    if (!response.ok) throw new Error();
+    const { body } = await response.json();
+    if (!body) throw new Error();
+    const field = document.getElementById("reportBody"), status = document.getElementById("reportStatus");
+    const message = text => { status.textContent = text; status.hidden = false; };
+    const cancel = document.getElementById("reportCancel"), copy = document.getElementById("reportCopy"), open = document.getElementById("reportOpen");
+    document.getElementById("reportTitle").textContent = t("report_title");
+    document.getElementById("reportHint").textContent = t("report_hint");
+    cancel.textContent = t("confirm_cancel");
+    copy.textContent = t("report_copy");
+    open.textContent = t("report_open");
+    field.value = body;
+    status.hidden = true;
+    cancel.onclick = () => dialog.close();
+    copy.onclick = async () => {
+      try { await navigator.clipboard.writeText(body); message(t("report_copied")); }
+      catch { field.focus(); field.select(); message(t("report_copy_manual")); }
+    };
+    open.onclick = async () => {
+      open.disabled = true;
+      try {
+        const r = await fetch("/api/do", { method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ op: "open_report", value: body }) });
+        if (r.ok) dialog.close();
+        else message((await r.json()).error || t("report_error"));
+      } catch { message(t("report_error")); }
+      finally { open.disabled = false; }
+    };
+    dialog.showModal();
+  } catch { toast(t("report_error")); }
+  finally { loadingReport = false; }
+}
+
 function country(c) {
   if (!c) return "";
   return S.goos === "windows" ? `${esc(c.name)} (${esc(c.code)})` : `${esc(c.flag)} ${esc(c.name)}`;
@@ -243,9 +296,13 @@ function fmtDur(sec) {
 function heroActions() {
   const a = [];
   if (S.paused) return `<button class="btn primary" data-op="unpause">${t("unpause")}</button>`;
-  if (S.ip && !S.allowedNow && (S.reason === "ip" || S.reason === "v6")) {
-    a.push(`<button class="btn primary" data-op="allow_current_ip">${t("allow_ip")}</button>`);
-    if (S.country) a.push(`<button class="btn" data-op="allow_current_country">${t("allow_country")}: ${country(S.country)}</button>`);
+  const v6 = S.reason === "v6", cc = v6 ? S.country6 : S.country;
+  const shared = S.apps.some(app => app.enabled && !app.rule && !app.domainChecksEnabled && app.reason === S.reason);
+  if ((v6 ? S.ip6 : S.ip) && shared && !S.allowedNow && (S.reason === "ip" || v6)) {
+    a.push(`<button class="btn primary" data-op="allow_current_ip">${t("allow_ip")}${v6 ? " (IPv6)" : " (IPv4)"}</button>`);
+    if (cc) a.push(`<button class="btn" data-op="allow_current_country">${t("allow_country")}: ${country(cc)}</button>`);
+  } else if (S.reason === "domain_ip" || S.reason === "ip" || v6) {
+    a.push(`<button class="btn primary" data-go="apps">${t("apps")}</button>`);
   }
   a.push(`<button class="btn" data-op="check_now">${t("check")}</button>`);
   a.push(`<select class="btn" id="pauseSel"><option value="">${t("pause")}…</option><option value="15">${t("pause15")}</option><option value="60">${t("pause60")}</option><option value="0">${t("pauseF")}</option></select>`);
@@ -270,6 +327,20 @@ function heroTitle(state = S) {
 
 const heroIcon = (status) => ({ ok: "check", warning: "warning", frozen: "snow", starting: "snow", blocked: "stop", error: "stop", paused: "pause" })[status];
 
+let dismissedEdit = 0;
+function editNotice() {
+  const e = S.permissionNotice;
+  if (!e || dismissedEdit === e.id) return "";
+  return `<div class="banner edit-notice${e.error ? " failed" : ""}" role="status"><div class="grow"><b>${esc(e.title)}</b>
+    ${(e.lines || []).map(line => `<div>${esc(line)}</div>`).join("")}</div>
+    <button class="btn small" data-op="dismiss_edit">${t("dismiss")}</button></div>`;
+}
+
+function exitWarnings() {
+  return (S.exitWarnings || []).map(w => `<div class="trust-notice">${svg("warning")}<div><b>${t("unstable")} · ${esc(w.family)}</b>
+    <div>${t("changes")} · ${esc(w.count)} (${w.countries.map(esc).join(" ↔ ")}). ${t("check_vpn")}</div></div></div>`).join("");
+}
+
 function overview() {
   const upd = S.update ? `<div class="banner"><b>${t("update_avail")} ${esc(S.update)}</b><span class="grow"></span><button class="btn primary" data-op="install_update">${t("update_btn")}</button></div>` : "";
   const ipV = S.offline ? t("offline") : S.ip ? esc(S.ip) : t("checking");
@@ -281,7 +352,7 @@ function overview() {
   const netTile = S.network
     ? `<div class="card tile"><div class="k">${t("network")}</div><div class="v">${esc(S.network)}</div><div class="s">${t("trusted_net")}</div></div>`
     : `<div class="card tile"><div class="k">${t("network")}</div><div class="v">${S.netId ? t("usual_net") : t("unknown_net")}</div>${S.netId ? `<div class="s selectable">${t("router")} ${esc(S.netId)}</div><div class="row"><button class="btn small" data-go="allow/trusted">${t("trust")}…</button></div>` : ""}</div>`;
-  return `${upd}
+  return `${upd}${exitWarnings()}
   <div class="card hero ${S.status}">
     <div class="orb">${svg(heroIcon(S.status))}</div>
     <div><div class="title">${esc(heroTitle())}</div><div class="sub">${heroSub()}</div></div>
@@ -469,12 +540,26 @@ function stats() {
 }
 
 function history() {
-  if (!S.history || !S.history.length) return `<div class="card pad empty">${t("history_empty")}</div>`;
-  return `<div class="card list hist">${S.history.map((h) => {
+  const checks = S.serviceChecks?.length ? `<details class="service-checks" data-event="services">
+    <summary>${t("service_checks")} · ${S.serviceChecks.length}</summary>${historyRows(S.serviceChecks)}</details>` : "";
+  return exitWarnings() + checks + historyRows(S.history);
+}
+
+function historyRows(rows) {
+  if (!rows?.length) return `<div class="card pad empty">${t("history_empty")}</div>`;
+  return `<div class="card list hist">${rows.map((h) => {
     const row = `<span class="dot ${esc(h.kind)}" aria-hidden="true"></span><span class="time">${esc(h.date)} ${esc(h.time)}</span><span class="hist-body selectable">${esc(h.text)}</span>`;
     if (!h.details?.length) return `<div class="hist-row">${row}</div>`;
     return `<details data-event="${esc(h.id)}"><summary class="hist-row">${row}</summary><ul class="selectable">${h.details.map(d => `<li>${esc(d)}</li>`).join("")}</ul></details>`;
   }).join("")}</div>`;
+}
+
+function pauseCaptureButton() {
+  if (!S.pauseCapture) return "";
+  const labels = S.lang === "en"
+    ? { idle: "Record next pause", armed: "Waiting for a pause", recording: "Recording pause" }
+    : { idle: "Записать следующую паузу", armed: "Ожидание паузы", recording: "Запись паузы" };
+  return `<button class="btn small" data-op="capture_next_pause" ${S.pauseCapture === "idle" ? "" : "disabled"}>${labels[S.pauseCapture]}</button>`;
 }
 
 function toggleSet(key, title, desc, value) {
@@ -559,13 +644,18 @@ function render() {
   nav();
   const main = document.getElementById("main");
   main.dataset.page = page;
-  const keep = main.scrollTop;
+  let keep = main.scrollTop;
   const expanded = page === "history" ? new Set(Array.from(main.querySelectorAll("details[data-event][open]"), el => el.dataset.event)) : null;
   const focused = page === "history" && document.activeElement?.closest("details[data-event]")?.dataset.event;
   if (page === "checks") {
     NetworkChecks.render(main);
   } else {
-    main.innerHTML = `<div class="page">${pageHeader(page)}${RENDER[page]()}</div>`;
+    const feedback = ["overview", "allow", "apps"].includes(page) ? editNotice() : "";
+    main.innerHTML = `<div class="page">${pageHeader(page, page === "history" ? pauseCaptureButton() : "")}${feedback}${RENDER[page]()}</div>`;
+    if (feedback && main.dataset.edit !== String(S.permissionNotice.id)) {
+      main.dataset.edit = String(S.permissionNotice.id);
+      keep = 0;
+    }
   }
   if (expanded) {
     for (const el of main.querySelectorAll("details[data-event]")) {
@@ -586,8 +676,9 @@ async function refresh(force = false) {
     const txt = await r.text();
     if (id < receivedID) return;
     receivedID = id;
-    if (!force && !deferredJSON && txt === lastJSON) return;
     const state = JSON.parse(txt);
+    if (state.reportRequested) void previewReport();
+    if (!force && !deferredJSON && txt === lastJSON) return;
     const theme = state.settings?.theme;
     document.getElementById("dark-theme").media = theme === "dark" ? "all" : theme === "light" ? "not all" : "(prefers-color-scheme: dark)";
     const a = document.activeElement;
@@ -624,6 +715,11 @@ document.addEventListener("click", async (e) => {
   const el = e.target.closest("[data-op],[data-url],[data-go],[data-app-settings],[data-addcbtn],[data-addipbtn],[data-rename],[data-edit-domains],[data-cancel-domains],[data-save-domains],[data-default-domains],#cAdd,#trustBtn");
   if (!el) return;
   e.preventDefault();
+  if (el.dataset.op === "report") return previewReport();
+  if (el.dataset.op === "dismiss_edit") {
+    dismissedEdit = S.permissionNotice?.id;
+    return render();
+  }
   if (el.dataset.editDomains !== undefined) {
     const a = S.apps.find((x) => x.id === el.dataset.editDomains);
     if (!domainDrafts.has(a.id)) domainDrafts.set(a.id, editableDomains(a.domains));

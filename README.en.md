@@ -72,6 +72,8 @@ curl -fsSL https://raw.githubusercontent.com/avazar/zaslon/dev/install.sh | sh -
 
 No account is required. Your settings and history stay on your computer. External check services see the IP that Zaslon connects from.
 
+If an app stays suspended after a permission change, check the panel explanation and open **History → IP service responses**. Use **Settings → Report a problem** to review the redacted report before opening a GitHub draft. Country codes and built-in app names remain visible.
+
 [Network checks](docs/NETWORK-CHECKS.md) · [Windows guide](docs/WINDOWS-PACKAGE.txt) · [Linux and macOS guide](docs/UNIX-PACKAGE.txt) (guides in Russian) · [Report a problem](https://github.com/avazar/zaslon/issues)
 
 Zaslon is based on [Kordon v1.2.1](https://github.com/ef1m03/kordon/tree/v1.2.1) and is distributed under the [MIT License](LICENSE).

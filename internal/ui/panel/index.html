@@ -24,6 +24,17 @@
   <main id="main"><div class="loading">…</div></main>
 </div>
 <div id="toast" class="toast" hidden></div>
+<dialog id="reportPreview" class="confirm-card" aria-labelledby="reportTitle" aria-describedby="reportHint">
+  <h2 id="reportTitle"></h2>
+  <p id="reportHint"></p>
+  <textarea id="reportBody" class="selectable" readonly spellcheck="false" aria-labelledby="reportTitle"></textarea>
+  <p id="reportStatus" role="status" hidden></p>
+  <div class="row">
+    <button id="reportCancel" class="btn"></button>
+    <button id="reportCopy" class="btn"></button>
+    <button id="reportOpen" class="btn primary"></button>
+  </div>
+</dialog>
 <div id="permissionConfirm" class="confirm-overlay" hidden>
   <section class="confirm-card" role="dialog" aria-modal="true" aria-labelledby="permissionTitle" aria-describedby="permissionDetail">
     <h2 id="permissionTitle"></h2>
